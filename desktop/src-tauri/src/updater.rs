@@ -62,6 +62,10 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         .ok_or("No update is waiting to be installed.")?;
     let _ = app.emit("update-installing", update.version.clone());
     INSTALLING.store(true, Ordering::SeqCst);
+    // The Windows installer closes the app: hand the live wallpaper's
+    // picture to Windows first so the desktop doesn't show an old photo.
+    let a = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::engine::engine(&a).leave_live()).await;
     let result = update.download_and_install(|_chunk, _total| {}, || {}).await;
     if let Err(e) = result {
         INSTALLING.store(false, Ordering::SeqCst);

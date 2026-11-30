@@ -64,6 +64,9 @@ pub struct Engine {
     refilling: tokio::sync::Mutex<()>,
     /// Wakes the scheduler (settings changed / resumed).
     pub wake: Notify,
+    /// Pictures the live wallpaper shows (main monitor, other monitors), so
+    /// Windows can be handed them when it stops.
+    live_files: Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
 impl Engine {
@@ -78,6 +81,7 @@ impl Engine {
             refilling: tokio::sync::Mutex::new(()),
             fetch_note: Mutex::new(String::new()),
             wake: Notify::new(),
+            live_files: Mutex::new(None),
         }
     }
 
@@ -242,14 +246,14 @@ impl Engine {
         let fetch_started = Instant::now();
 
         let want_lock = cfg.set_lock_screen && wallsetter::SUPPORTS_SEPARATE_LOCK_SCREEN;
-        let extras = if cfg.per_virtual_desktop && cfg!(windows) {
+        let extras = if cfg_per_vd(&cfg) && cfg!(windows) {
             let count = tauri::async_runtime::spawn_blocking(wallsetter::system::virtual_desktop_count)
                 .await
                 .ok()
                 .flatten();
             schedule::extra_desktop_photos(true, count, false)
         } else {
-            schedule::extra_desktop_photos(cfg.per_virtual_desktop, None, cfg!(target_os = "macos"))
+            schedule::extra_desktop_photos(cfg_per_vd(&cfg), None, cfg!(target_os = "macos"))
         };
         let separate_lock = want_lock && cfg.separate_lock_image;
         let need = 1 + extras + usize::from(separate_lock);
@@ -320,6 +324,21 @@ impl Engine {
     fn prune_locked(&self, st: &mut State, cfg: &Config) {
         for p in schedule::prune_queue(&mut st.queue, &cfg.active_album_urls(), cfg.orientation, Path::exists) {
             let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Stop the live wallpaper (turned off, or quitting) and give Windows the
+    /// same pictures, so the desktop doesn't jump back to an old photo.
+    /// Blocking: call off the async runtime when it matters.
+    pub fn leave_live(&self) {
+        #[cfg(windows)]
+        if wallsetter::live::is_running() {
+            let files = self.live_files.lock().unwrap().take();
+            if let Some((main, other)) = files.filter(|(m, o)| m.exists() && o.exists()) {
+                // Set first: Explorer redraws behind our window, then ours goes.
+                let _ = if main == other { wallsetter::set_desktop(&main) } else { wallsetter::set_desktop_split(&main, &other) };
+            }
+            wallsetter::live::stop();
         }
     }
 
@@ -460,7 +479,33 @@ impl Engine {
         let prev_desktop = self.state.lock().unwrap().current_desktop_file.clone().filter(|p| p.exists());
         if cfg.set_desktop {
             let mut done = false;
-            if cfg!(windows) && !extra_files.is_empty() {
+            let mut live_note = None;
+            if live_on(cfg) {
+                // Drawn by the app behind the icons: Explorer never redraws,
+                // so no freeze, and it fades even with per-monitor effects.
+                // No fade while a game is full screen (nobody would see it).
+                let fade = cfg.smooth_transitions && !wallsetter::system::fullscreen_app_running();
+                let (main, other) = (desktop_file.clone(), other_file.clone());
+                let shown = tauri::async_runtime::spawn_blocking(move || show_live(&main, &other, fade))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                match shown {
+                    Ok(()) => {
+                        done = true;
+                        method = if fade { "live fade" } else { "live" };
+                        *self.live_files.lock().unwrap() = Some((desktop_file.clone(), other_file.clone()));
+                        self.status.lock().unwrap().transition_note = None;
+                    }
+                    Err(e) => {
+                        *self.live_files.lock().unwrap() = None;
+                        live_note = Some(format!(
+                            "Live wallpaper isn't working on this PC ({e}), so Windows' normal wallpaper is used."
+                        ));
+                    }
+                }
+            }
+            if cfg!(windows) && !done && !extra_files.is_empty() {
                 // One photo per virtual desktop. If Windows refuses (older
                 // version, or a big update changed the hidden API), fall back
                 // to one photo everywhere without bothering the user.
@@ -482,9 +527,9 @@ impl Engine {
                     (None, false, true) => "plain",
                     (None, false, false) => "per-monitor (no fade)",
                 };
-                self.status.lock().unwrap().transition_note = refused.map(|why| {
+                self.status.lock().unwrap().transition_note = live_note.or(refused.map(|why| {
                     format!("Smooth transitions aren't working on this PC, so pictures switch without a fade ({why}).")
-                });
+                }));
             }
             let mut st = self.state.lock().unwrap();
             st.current_desktop_file = Some(desktop_file.clone());
@@ -745,9 +790,25 @@ fn album_label(cfg: &Config, url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
-/// Is "different photo on each virtual desktop / Space" in effect?
+/// Is "different photo on each virtual desktop / Space" in effect? (The
+/// live wallpaper shows one photo on every virtual desktop.)
 fn cfg_per_vd(cfg: &Config) -> bool {
-    cfg.per_virtual_desktop && (cfg!(windows) || cfg!(target_os = "macos"))
+    cfg.per_virtual_desktop && !live_on(cfg) && (cfg!(windows) || cfg!(target_os = "macos"))
+}
+
+/// Is the live wallpaper (Windows) in charge of the desktop picture?
+pub fn live_on(cfg: &Config) -> bool {
+    cfg!(windows) && cfg.live_wallpaper && cfg.set_desktop
+}
+
+#[cfg(windows)]
+fn show_live(main: &Path, other: &Path, fade: bool) -> Result<(), String> {
+    wallsetter::live::show(main, other, fade)
+}
+
+#[cfg(not(windows))]
+fn show_live(_main: &Path, _other: &Path, _fade: bool) -> Result<(), String> {
+    Err("only available on Windows".into())
 }
 
 /// Run `f` on the main thread (AppKit requires it) and wait for the result.

@@ -71,7 +71,19 @@ fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
     let links_changed = old.albums != config.albums
         || old.backup_domain != config.backup_domain
         || old.use_backup_domain != config.use_backup_domain;
+    let live_was_on = engine::live_on(&old);
+    let live_now_on = engine::live_on(&config);
     *eng.config.lock().unwrap() = config;
+    if live_was_on && !live_now_on {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || engine(&app2).leave_live());
+    } else if live_now_on && !live_was_on {
+        // Show the current photo through the live wallpaper right away.
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = engine(&app2).reapply(&app2).await;
+        });
+    }
     if links_changed {
         eng.invalidate_cache();
     }
@@ -381,7 +393,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = updater::install(&app).await;
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                engine(app).leave_live();
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -468,6 +483,15 @@ fn main() {
                 engine(&unlock).run_unlock_watcher(unlock.clone()).await;
             });
             tauri::async_runtime::spawn(updater::run_update_loop(handle.clone()));
+            // The live wallpaper is drawn by this app: put the current photo
+            // back up after a restart (Explorer may still be starting).
+            if engine::live_on(&engine(&handle).config()) {
+                let live = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let _ = engine(&live).reapply(&live).await;
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {

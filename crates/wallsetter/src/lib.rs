@@ -15,6 +15,9 @@ pub type Result<T> = std::result::Result<T, String>;
 
 pub mod system;
 
+/// Windows: draw the wallpaper ourselves behind the desktop icons.
+#[cfg(windows)]
+pub mod live;
 #[cfg(windows)]
 mod windows_impl;
 #[cfg(windows)]

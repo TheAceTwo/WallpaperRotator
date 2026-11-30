@@ -84,6 +84,9 @@ pub struct Config {
     pub smooth_transitions: bool,
     /// A different photo on each virtual desktop (Windows 11) / Space (macOS).
     pub per_virtual_desktop: bool,
+    /// Windows: draw the wallpaper ourselves behind the desktop icons (no
+    /// Explorer redraw, so no freeze, and fades on every monitor).
+    pub live_wallpaper: bool,
     /// The "drag my icon out of the ^ menu" tip was dismissed.
     pub tray_hint_dismissed: bool,
 }
@@ -119,6 +122,7 @@ impl Default for Config {
             pause_during_fullscreen: true,
             smooth_transitions: true,
             per_virtual_desktop: false,
+            live_wallpaper: false,
             tray_hint_dismissed: false,
         }
     }

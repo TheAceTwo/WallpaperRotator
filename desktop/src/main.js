@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-const boolFields = ["setDesktop", "setLockScreen", "separateLockImage", "preferOriginal", "allowPolicyLockScreen", "autoUpdate", "changeOnStartup", "changeOnUnlock", "pauseDuringFullscreen", "useBackupDomain", "smoothTransitions", "perVirtualDesktop"];
+const boolFields = ["setDesktop", "setLockScreen", "separateLockImage", "preferOriginal", "allowPolicyLockScreen", "autoUpdate", "changeOnStartup", "changeOnUnlock", "pauseDuringFullscreen", "useBackupDomain", "smoothTransitions", "perVirtualDesktop", "liveWallpaper"];
 
 let config = null;
 
@@ -155,6 +155,7 @@ async function init() {
   $("dimLockRow").hidden = !platform.separateLockScreen;
   $("fullscreenRow").hidden = platform.os !== "windows";
   $("smoothRow").hidden = platform.os !== "windows";
+  $("liveRow").hidden = platform.os !== "windows";
   setupPerDesktop(platform.os);
   $("trayHint").hidden = platform.os !== "windows" || !!config.trayHintDismissed;
   await refreshMonitors();
