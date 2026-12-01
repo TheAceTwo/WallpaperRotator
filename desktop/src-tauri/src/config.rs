@@ -195,6 +195,35 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copies_settings_from_the_old_id_folder() {
+        let root = std::env::temp_dir().join(format!("cw-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join(super::OLD_IDENTIFIER), root.join("net.theacetwo.wallpapers"));
+        std::fs::create_dir_all(old.join("wallpapers")).unwrap();
+        std::fs::create_dir_all(old.join("EBWebView")).unwrap();
+        std::fs::write(old.join("config.json"), "{\"intervalMinutes\":60}").unwrap();
+        std::fs::write(old.join("wallpapers").join("a.jpg"), "jpg").unwrap();
+        let photo = old.join("wallpapers").join("a.jpg");
+        let state = serde_json::json!({ "currentDesktopFile": photo }).to_string();
+        std::fs::write(old.join("state.json"), state).unwrap();
+        // The new folder may already exist (the settings window's data).
+        std::fs::create_dir_all(&new).unwrap();
+
+        super::migrate_dir(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("config.json")).unwrap(), "{\"intervalMinutes\":60}");
+        assert!(new.join("wallpapers").join("a.jpg").exists());
+        assert!(!new.join("EBWebView").exists());
+        let moved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(new.join("state.json")).unwrap()).unwrap();
+        assert_eq!(moved["currentDesktopFile"].as_str().unwrap(), new.join("wallpapers").join("a.jpg").to_str().unwrap());
+        // Only once: later edits in the new folder aren't overwritten.
+        std::fs::write(new.join("config.json"), "{}").unwrap();
+        std::fs::remove_file(new.join("wallpapers").join("a.jpg")).unwrap();
+        super::migrate_dir(&old, &new);
+        assert!(!new.join("wallpapers").join("a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
 
     #[test]
@@ -248,6 +277,63 @@ pub struct State {
     pub last_session_start: Option<u64>,
     /// Unix seconds of the last successful change (keeps the timer across restarts).
     pub last_changed: Option<u64>,
+}
+
+/// The app's ID before 0.1.11. Settings and photos live in folders named
+/// after the ID, so they're copied over once from the old folder.
+const OLD_IDENTIFIER: &str = "io.github.theacetwo.wallpaperrotator";
+
+/// Copy settings, state, cached photos and the log from the old ID's folder
+/// (first launch after the ID changed). Paths saved in the state are pointed
+/// at the new folder. The old folder is left alone: Windows may still be
+/// showing a picture from it until the next change.
+pub fn migrate_old_identifier(app: &AppHandle) {
+    let mut dirs: Vec<PathBuf> = [app.path().app_config_dir(), app.path().app_data_dir()].into_iter().flatten().collect();
+    dirs.dedup();
+    for dir in dirs {
+        if let Some(old) = dir.parent().map(|p| p.join(OLD_IDENTIFIER)) {
+            migrate_dir(&old, &dir);
+        }
+    }
+}
+
+fn migrate_dir(old: &Path, dir: &Path) {
+    let marker = dir.join(".copied-from-old-id");
+    if old == dir || !old.is_dir() || marker.exists() {
+        return;
+    }
+    if copy_missing(old, dir).is_err() {
+        return;
+    }
+    let state = dir.join("state.json");
+    if let (Ok(text), Ok(from), Ok(to)) = (
+        std::fs::read_to_string(&state),
+        serde_json::to_string(&old.to_string_lossy()),
+        serde_json::to_string(&dir.to_string_lossy()),
+    ) {
+        // Compare as JSON-escaped strings (Windows paths have backslashes).
+        let (from, to) = (from.trim_matches('"'), to.trim_matches('"'));
+        let _ = std::fs::write(&state, text.replace(from, to));
+    }
+    let _ = std::fs::write(marker, "");
+}
+
+/// Copy `from` into `to`, keeping files that already exist in `to`.
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            // The settings window's browser data: recreated as needed.
+            if entry.file_name() != "EBWebView" {
+                copy_missing(&entry.path(), &target)?;
+            }
+        } else if !target.exists() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn config_path(app: &AppHandle) -> PathBuf {

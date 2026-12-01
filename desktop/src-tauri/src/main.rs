@@ -453,6 +453,7 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle().clone();
+            config::migrate_old_identifier(&handle);
             app.manage(Engine::new(&handle));
             app.manage(updater::Pending::default());
             app.manage(FlyoutState::default());
