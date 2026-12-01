@@ -28,6 +28,7 @@
     }
   },
   "bundle": {
+    "publisher": "TheAceTwo",
     "active": true,
     "targets": [
       "nsis",
