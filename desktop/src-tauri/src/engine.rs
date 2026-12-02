@@ -338,8 +338,10 @@ impl Engine {
                 // Set first: Explorer redraws behind our window, then ours goes.
                 let _ = if main == other { wallsetter::set_desktop(&main) } else { wallsetter::set_desktop_split(&main, &other) };
             }
-            wallsetter::live::stop();
         }
+        // Also forgets an earlier refusal, so turning it back on tries again.
+        #[cfg(windows)]
+        wallsetter::live::stop();
     }
 
     /// After settings change: drop stale cached photos and download fresh ones.
