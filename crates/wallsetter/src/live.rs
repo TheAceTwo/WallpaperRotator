@@ -43,11 +43,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW,
-    GetMessageW, GetSystemMetrics, IsWindow, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
+    GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsWindow, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    GWL_STYLE, LWA_ALPHA, MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, SMTO_NORMAL, SM_CXVIRTUALSCREEN,
+    GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, SMTO_NORMAL, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, WM_APP, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CHILD,
+    SWP_NOZORDER, SWP_SHOWWINDOW, WM_APP, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
@@ -63,7 +63,7 @@ const WATCH_MS: u32 = 3000;
 const RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 enum Cmd {
-    Show { primary: PathBuf, others: PathBuf, fade: bool, reply: Sender<Result<()>> },
+    Show { primary: PathBuf, others: PathBuf, fade: bool, reply: Sender<Result<&'static str>> },
     Stop(Sender<()>),
 }
 
@@ -76,8 +76,9 @@ static LIVE: Mutex<Option<Handle>> = Mutex::new(None);
 
 /// Show `primary` on the main monitor and `others` on every other monitor,
 /// crossfading from the current pictures when `fade` is set. Starts the
-/// live wallpaper if it isn't running yet.
-pub fn show(primary: &Path, others: &Path, fade: bool) -> Result<()> {
+/// live wallpaper if it isn't running yet. Returns which desktop layout it
+/// attached to (for the log).
+pub fn show(primary: &Path, others: &Path, fade: bool) -> Result<&'static str> {
     let mut guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
         if guard.is_none() {
@@ -185,6 +186,8 @@ struct State {
     current: Option<Pics>,
     previous: Option<Pics>,
     fade_start: Option<Instant>,
+    /// Attached to the Windows 11 24H2+ desktop (as a layered child of Progman).
+    raised: bool,
 }
 
 thread_local! {
@@ -221,6 +224,7 @@ fn run(rx: Receiver<Cmd>, ready: Sender<Result<u32>>) {
                 current: None,
                 previous: None,
                 fade_start: None,
+                raised: false,
             })
         })();
         match setup {
@@ -295,7 +299,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 impl State {
-    fn show(&mut self, primary: PathBuf, others: PathBuf, fade: bool) -> Result<()> {
+    fn show(&mut self, primary: PathBuf, others: PathBuf, fade: bool) -> Result<&'static str> {
         let fresh = !self.attached();
         if fresh {
             self.attach()?;
@@ -315,7 +319,7 @@ impl State {
             self.fade_start = None;
         }
         self.render();
-        Ok(())
+        Ok(if self.raised { "24H2+ desktop" } else { "classic desktop" })
     }
 
     fn attached(&self) -> bool {
@@ -375,6 +379,12 @@ impl State {
             SetWindowPos(hwnd, insert_after, layout.origin.0, layout.origin.1, layout.size.0, layout.size.1, flags)
                 .map_err(|e| e.to_string())?;
             if layered {
+                // Windows silently refuses layered child windows for apps
+                // that don't declare Windows 8+ support; then nothing shows.
+                let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+                if !ex.contains(WS_EX_LAYERED) || GetLayeredWindowAttributes(hwnd, None, None, None).is_err() {
+                    return Err("Windows wouldn't show the wallpaper window behind the icons".into());
+                }
                 // Keep Windows' own wallpaper layer underneath ours.
                 if let Ok(worker) = FindWindowExW(Some(parent), None, w!("WorkerW"), PCWSTR::null()) {
                     let _ = SetWindowPos(worker, Some(hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -382,6 +392,7 @@ impl State {
             }
         }
         self.layout = Some(layout);
+        self.raised = layered;
         Ok(())
     }
 

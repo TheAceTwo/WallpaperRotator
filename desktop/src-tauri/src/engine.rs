@@ -491,9 +491,14 @@ impl Engine {
                     .map_err(|e| e.to_string())
                     .and_then(|r| r);
                 match shown {
-                    Ok(()) => {
+                    Ok(desktop) => {
                         done = true;
-                        method = if fade { "live fade" } else { "live" };
+                        method = match (fade, desktop) {
+                            (true, "24H2+ desktop") => "live fade, 24H2+ desktop",
+                            (true, _) => "live fade, classic desktop",
+                            (false, "24H2+ desktop") => "live, 24H2+ desktop",
+                            (false, _) => "live, classic desktop",
+                        };
                         *self.live_files.lock().unwrap() = Some((desktop_file.clone(), other_file.clone()));
                         self.status.lock().unwrap().transition_note = None;
                     }
@@ -802,12 +807,12 @@ pub fn live_on(cfg: &Config) -> bool {
 }
 
 #[cfg(windows)]
-fn show_live(main: &Path, other: &Path, fade: bool) -> Result<(), String> {
+fn show_live(main: &Path, other: &Path, fade: bool) -> Result<&'static str, String> {
     wallsetter::live::show(main, other, fade)
 }
 
 #[cfg(not(windows))]
-fn show_live(_main: &Path, _other: &Path, _fade: bool) -> Result<(), String> {
+fn show_live(_main: &Path, _other: &Path, _fade: bool) -> Result<&'static str, String> {
     Err("only available on Windows".into())
 }
 
