@@ -28,7 +28,7 @@ use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, GENERIC_READ, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
-    AlphaBlend, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
+    AlphaBlend, BeginPaint, BitBlt, InvalidateRect, UpdateWindow, BLACKNESS, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, MapWindowPoints, ReleaseDC, SelectObject, AC_SRC_OVER,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLR_INVALID, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
     HMONITOR, MONITORINFO, PAINTSTRUCT, SRCCOPY,
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW,
     GetClassNameW, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsWindow,
     KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW, SendMessageTimeoutW, SetLayeredWindowAttributes,
-    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM,
+    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SW_SHOWNOACTIVATE, WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM,
     LWA_ALPHA, MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, SMTO_NORMAL, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED,
@@ -236,16 +236,6 @@ impl Canvas {
     fn pixels(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize) }
     }
-
-    /// (r, g, b) at a point inside the canvas.
-    fn rgb(&self, x: i32, y: i32) -> Option<(u8, u8, u8)> {
-        if x < 0 || y < 0 || x >= self.width || y >= self.height {
-            return None;
-        }
-        let i = ((y * self.width + x) * 4) as usize;
-        let p = unsafe { std::slice::from_raw_parts(self.bits.add(i), 3) };
-        Some((p[2], p[1], p[0]))
-    }
 }
 
 impl Drop for Canvas {
@@ -388,6 +378,12 @@ impl State {
         }
         let layout = self.layout.clone().ok_or("the wallpaper window isn't ready")?;
         let pics = self.load(&layout, &primary, &others)?;
+        if fresh && verify {
+            if let Err(e) = self.verify() {
+                self.destroy();
+                return Err(e);
+            }
+        }
         // Finish any fade still running, then fade from what's on screen now.
         self.previous = if fade && !fresh { self.current.take() } else { None };
         self.current = Some(pics);
@@ -402,12 +398,6 @@ impl State {
             self.fade_start = None;
         }
         self.redraw();
-        if fresh && verify {
-            if let Err(e) = self.verify() {
-                self.destroy();
-                return Err(e);
-            }
-        }
         Ok(if self.raised { "24H2+ desktop" } else { "classic desktop" })
     }
 
@@ -441,16 +431,20 @@ impl State {
         let (parent, insert_after, layered) = find_parent()?;
         let layout = layout_for(parent);
         unsafe {
-            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if layered { WS_EX_LAYERED } else { Default::default() };
+            // Order matters (tested on a 24H2 PC): the window must really be
+            // shown as a normal window first (off-screen), and only then made
+            // layered and moved behind the icons. Flipping WS_VISIBLE on with
+            // SetWindowLong skips Windows' show step, and the window is never
+            // put on screen even though it reports itself visible.
             let hwnd = CreateWindowExW(
-                ex,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS,
                 w!("Cody’s Wallpapers"),
                 WS_POPUP,
-                0,
-                0,
-                layout.size.0,
-                layout.size.1,
+                -32000,
+                -32000,
+                1,
+                1,
                 None,
                 None,
                 Some(GetModuleHandleW(None).map_err(|e| e.to_string())?.into()),
@@ -458,8 +452,11 @@ impl State {
             )
             .map_err(|e| format!("couldn't create the wallpaper window: {e}"))?;
             self.hwnd = Some(hwnd);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             if layered {
                 // Windows 11 24H2+: a child of Progman only shows if layered.
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
                 SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).map_err(|e| e.to_string())?;
             }
             SetParent(hwnd, Some(parent)).map_err(|e| format!("couldn't attach behind the desktop icons: {e}"))?;
@@ -479,6 +476,8 @@ impl State {
                     let _ = SetWindowPos(worker, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = UpdateWindow(hwnd);
         }
         self.layout = Some(layout);
         self.raised = layered;
@@ -602,49 +601,50 @@ impl State {
         }
     }
 
-    /// Sample the screen where the desktop is visible and compare it with
-    /// what we drew. Catches Windows quietly not showing our window.
+    /// Confirm Windows really shows our window: note what the visible
+    /// desktop looks like, paint the window black for a moment and check
+    /// those points went dark. (Comparing against the photo could be fooled
+    /// when Windows' own wallpaper is the same photo.)
     fn verify(&mut self) -> Result<()> {
-        let (Some(layout), Some(current)) = (self.layout.clone(), self.current.clone()) else { return Ok(()) };
+        let (Some(layout), Some(hwnd)) = (self.layout.clone(), self.hwnd) else { return Ok(()) };
         unsafe {
-            // Let the compositor put our first frame on screen.
-            for _ in 0..3 {
-                let _ = DwmFlush();
-            }
-            std::thread::sleep(Duration::from_millis(150));
+            let flush = || {
+                for _ in 0..3 {
+                    let _ = DwmFlush();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
             let screen = GetDC(None);
             if screen.is_invalid() {
                 return Ok(());
             }
-            let (mut seen, mut same) = (0, 0);
-            for (m, pic) in layout.mons.iter().zip(&current) {
+            // Desktop points that aren't already near black.
+            let mut points = Vec::new();
+            for m in &layout.mons {
                 let (w, h) = m.size();
                 for gy in 1..=5 {
                     for gx in 1..=5 {
-                        let (lx, ly) = (w * gx / 6, h * gy / 6);
-                        let x = layout.screen_origin.0 + m.rect.left + lx;
-                        let y = layout.screen_origin.1 + m.rect.top + ly;
-                        if !desktop_visible_at(x, y) {
-                            continue;
-                        }
-                        let c = GetPixel(screen, x, y);
-                        let Some((r, g, b)) = pic.rgb(lx, ly) else { continue };
-                        if c.0 == CLR_INVALID {
-                            continue;
-                        }
-                        let (sr, sg, sb) = ((c.0 & 0xff) as i32, ((c.0 >> 8) & 0xff) as i32, ((c.0 >> 16) & 0xff) as i32);
-                        seen += 1;
-                        if (sr - r as i32).abs() <= 40 && (sg - g as i32).abs() <= 40 && (sb - b as i32).abs() <= 40 {
-                            same += 1;
+                        let x = layout.screen_origin.0 + m.rect.left + w * gx / 6;
+                        let y = layout.screen_origin.1 + m.rect.top + h * gy / 6;
+                        if desktop_visible_at(x, y) && !near_black(GetPixel(screen, x, y)) {
+                            points.push((x, y));
                         }
                     }
                 }
             }
+            if points.len() < 4 {
+                ReleaseDC(None, screen);
+                return Ok(()); // not enough visible desktop to tell
+            }
+            let dc = GetDC(Some(hwnd));
+            let _ = BitBlt(dc, 0, 0, layout.size.0, layout.size.1, None, 0, 0, BLACKNESS);
+            ReleaseDC(Some(hwnd), dc);
+            flush();
+            let dark = points.iter().filter(|&&(x, y)| near_black(GetPixel(screen, x, y))).count();
             ReleaseDC(None, screen);
-            // Icons and their labels cover some points, so only fail when
-            // clearly most visible desktop points show something else.
-            if seen >= 4 && same * 3 < seen {
-                return Err(format!("{NOT_SHOWING} ({same} of {seen} checked points matched)"));
+            // Icons and labels cover some points: a clear majority is enough.
+            if dark * 2 < points.len() {
+                return Err(format!("{NOT_SHOWING} ({dark} of {} checked points changed)", points.len()));
             }
         }
         Ok(())
@@ -669,6 +669,10 @@ impl State {
         self.destroy_window();
         self.paths = None;
     }
+}
+
+fn near_black(c: COLORREF) -> bool {
+    c.0 != CLR_INVALID && (c.0 & 0xff) < 24 && ((c.0 >> 8) & 0xff) < 24 && ((c.0 >> 16) & 0xff) < 24
 }
 
 /// Is the desktop (not some app window) what's showing at this screen point?
