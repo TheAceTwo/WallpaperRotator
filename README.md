@@ -133,7 +133,10 @@ check a release before anyone gets it.
 
 ### Releasing
 1. Bump `version` in `Cargo.toml` (workspace), `desktop/src-tauri/tauri.conf.json`,
-   and `chromeos-extension/manifest.json`.
+   and `chromeos-extension/manifest.json`. Version numbers are `big.feature.fix`:
+   - **First number:** big changes that break something or make you re-enter settings.
+   - **Second number:** new features (the third goes back to 0).
+   - **Third number:** bug fixes only.
 2. Run **Actions → Release → Run workflow** on `main` (releases are built from `main` only; other branches are refused).
 3. GitHub Actions builds the Windows and macOS installers plus the ChromeOS
    zip into a **draft release**. Review it and click Publish.
