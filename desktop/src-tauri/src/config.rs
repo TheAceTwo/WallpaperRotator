@@ -176,6 +176,20 @@ impl Config {
         immich_core::server_candidates(d).unwrap_or_else(|_| vec![d.to_string()])
     }
 
+    /// Settings now save as soon as they're changed, so only changes that
+    /// affect which photos are shown (or turn something on that needs one)
+    /// bring a new photo right away. The rest just take effect.
+    pub fn needs_new_photo(&self, new: &Config) -> bool {
+        let turned_on = |old: bool, now: bool| !old && now;
+        self.active_album_urls() != new.active_album_urls()
+            || self.orientation != new.orientation
+            || turned_on(self.set_desktop, new.set_desktop)
+            || turned_on(self.set_lock_screen, new.set_lock_screen)
+            || turned_on(self.separate_lock_image, new.separate_lock_image)
+            || turned_on(self.per_virtual_desktop, new.per_virtual_desktop)
+            || turned_on(self.always_use_backup && self.use_backup_domain, new.always_use_backup && new.use_backup_domain)
+    }
+
     /// Only the backup address is used (Advanced option, for testing it).
     pub fn backup_only(&self) -> bool {
         self.always_use_backup && !self.backup_servers().is_empty()
@@ -264,6 +278,16 @@ mod tests {
         c.selected_album = "https://gone/s/z".into();
         assert_eq!(c.active_album_urls(), vec!["https://x/s/a"], "falls back to the first");
         assert!(c.backup_servers().is_empty());
+        let mut d = c.clone();
+        d.interval_minutes += 5;
+        d.smooth_transitions = !d.smooth_transitions;
+        assert!(!c.needs_new_photo(&d), "timing/fade settings don't change the photo");
+        d.selected_album = "https://x/s/b".into();
+        assert!(c.needs_new_photo(&d), "different album");
+        let mut d = c.clone();
+        d.set_desktop = false;
+        assert!(!c.needs_new_photo(&d), "turning the desktop off");
+        assert!(d.needs_new_photo(&c), "turning the desktop on");
         c.use_backup_domain = true;
         c.backup_domain = "192.168.1.135".into();
         assert_eq!(c.backup_servers(), ["http://192.168.1.135", "http://192.168.1.135:2283"]);

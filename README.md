@@ -44,7 +44,7 @@ Download from the [Releases](../../releases) page.
    Windows-on-ARM laptop such as a Snapdragon / Copilot+ PC). Windows may show
    **"Windows protected your PC"** because the app isn't code-signed: click
    **More info → Run anyway**.
-2. The settings window opens. Paste the album link, click **Test**, then **Save**.
+2. The settings window opens. Paste the album link and click **Test & add**. Settings save as soon as you change them.
 3. The app lives in the system tray by the clock. Left-click its icon to open
    the settings panel (it pops up right above the icon and tucks away when you
    click elsewhere); right-click it for **Next wallpaper** / **Pause** / **Quit**.
@@ -60,7 +60,7 @@ set **Personalize your lock screen** to **Picture** (not Windows spotlight).
 2. The first time you open it, macOS says it can't verify the developer. Go
    to **System Settings → Privacy & Security**, scroll down, and click
    **Open Anyway**.
-3. Paste the album link and click **Save**. The app lives in the menu bar
+3. Paste the album link and click **Test & add**. The app lives in the menu bar
    (no Dock icon): click its icon to drop down the settings panel, or
    Control-click it for **Next wallpaper** / **Pause** / **Quit**.
 
@@ -69,7 +69,7 @@ Until it's on the Chrome Web Store:
 1. Download and unzip `wallpaper-rotator-chromeos.zip`.
 2. Open `chrome://extensions`, turn on **Developer mode**, click
    **Load unpacked**, and pick the unzipped folder.
-3. The options page opens. Paste the album link, click **Save**, and allow
+3. The options page opens. Paste the album link, click **Test & add**, and allow
    access to the photo server when Chrome asks.
 
 Click the toolbar icon for the next wallpaper. Right-click it → **Options**

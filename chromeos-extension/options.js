@@ -1,4 +1,4 @@
-import { parseShareLink, serverCandidates } from "./immich.js";
+import { activeAlbumUrls, parseShareLink, serverCandidates } from "./immich.js";
 import { DEFAULTS, getSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -42,6 +42,7 @@ async function init() {
   $("notChromeOS").hidden = !!chrome.wallpaper;
   $("osSettings").hidden = !chrome.wallpaper;
   const s = await getSettings();
+  saved = s;
   albums = s.albums.map((a) => ({ ...a }));
   $("backupDomain").value = s.backupDomain;
   $("useBackupDomain").checked = s.useBackupDomain;
@@ -96,7 +97,8 @@ function renderAlbums(mode, selected) {
     remove.addEventListener("click", () => {
       albums.splice(i, 1);
       renderAlbums(currentMode(), $("selectedAlbum").value);
-      msg($("testResult"), "Album removed. Click Save to keep this change.");
+      msg($("testResult"), "Album removed.");
+      saveNow();
     });
     li.append(text, remove);
     list.append(li);
@@ -132,7 +134,8 @@ $("addAlbum").addEventListener("click", () => {
       albums.push({ name: r.name ?? "", url });
       $("newAlbumUrl").value = "";
       renderAlbums(currentMode(), $("selectedAlbum").value);
-      msg($("testResult"), `Added${r.name ? ` “${r.name}”` : ""}: ${r.count} photos. Click Save to start using it.`, "ok");
+      msg($("testResult"), `Added${r.name ? ` “${r.name}”` : ""}: ${r.count} photos.`, "ok");
+      saveNow();
     })
     .catch((e) => msg($("testResult"), e.message, "err"));
 });
@@ -161,14 +164,18 @@ $("testBackup").addEventListener("click", () => {
     .then((r) => {
       // Keep the address that actually worked (e.g. with Immich's port 2283).
       $("backupDomain").value = r.server;
-      msg($("testBackupResult"), `Connected through ${r.server}: ${r.count} photos in “${albumTitle(albums[0])}”. Click Save to keep it.`, "ok");
+      msg($("testBackupResult"), `Connected through ${r.server}: ${r.count} photos in “${albumTitle(albums[0])}”. Saved.`, "ok");
+      saveNow();
     })
     .catch((e) => msg($("testBackupResult"), e.message, "err"));
 });
 
-$("save").addEventListener("click", () => {
-  const settings = {
+// Settings save as soon as they change (no Save button).
+let saved = null;
+function readForm() {
+  return {
     ...DEFAULTS,
+    ...saved,
     albums: albums.map((a) => ({ ...a })),
     albumMode: currentMode(),
     selectedAlbum: $("selectedAlbum").value,
@@ -184,24 +191,53 @@ $("save").addEventListener("click", () => {
     dimPercent: Number($("dim").value),
     blurLevel: Number($("blur").value),
   };
-  let access = Promise.resolve();
-  if (settings.albums.length) {
+}
+
+/** Only changes to which photos are shown bring a new photo right away. */
+function needsNewPhoto(old, now) {
+  return (
+    JSON.stringify(activeAlbumUrls(old)) !== JSON.stringify(activeAlbumUrls(now)) ||
+    old.orientation !== now.orientation ||
+    (!(old.useBackupDomain && old.alwaysUseBackup) && now.useBackupDomain && now.alwaysUseBackup)
+  );
+}
+
+let saving = Promise.resolve();
+function saveNow() {
+  saving = saving.then(async () => {
+    const settings = readForm();
+    const newPhoto = needsNewPhoto(saved ?? DEFAULTS, settings);
     try {
-      access = requestHostAccess(settings.albums.map((a) => a.url), settings.useBackupDomain && settings.backupDomain);
+      await chrome.storage.sync.set(settings);
+      saved = settings;
+      if (newPhoto && settings.albums.length && !settings.paused && chrome.wallpaper) {
+        msg($("status"), "Saved. Changing wallpaper…", "ok");
+        await send({ type: "next" });
+        await showStatus();
+      } else {
+        msg($("status"), "Saved.", "ok");
+      }
     } catch (e) {
-      return msg($("status"), e.message, "err");
+      msg($("status"), e.message, "err");
+    }
+  });
+}
+for (const id of ["useBackupDomain", "alwaysUseBackup", "selectedAlbum", "interval", "orientation", "preferOriginal", "paused", "changeOnStartup", "changeOnUnlock"]) {
+  $(id).addEventListener("change", saveNow);
+}
+document.querySelectorAll('input[name="albumMode"]').forEach((r) => r.addEventListener("change", saveNow));
+$("backupDomain").addEventListener("change", () => {
+  // Chrome needs permission to reach a new address (asked right away, while
+  // this still counts as something the user did).
+  const domain = $("backupDomain").value.trim();
+  if (domain && $("useBackupDomain").checked) {
+    try {
+      requestHostAccess([], domain).catch(() => {});
+    } catch (e) {
+      return msg($("testBackupResult"), e.message, "err");
     }
   }
-  access
-    .then(() => chrome.storage.sync.set(settings))
-    .then(() => {
-      msg($("status"), "Saved.", "ok");
-      if (settings.albums.length && !settings.paused && chrome.wallpaper) {
-        msg($("status"), "Saved. Changing wallpaper…", "ok");
-        return send({ type: "next" });
-      }
-    })
-    .catch((e) => msg($("status"), e.message, "err"));
+  saveNow();
 });
 
 $("next").addEventListener("click", () => {

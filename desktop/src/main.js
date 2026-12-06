@@ -363,7 +363,8 @@ function renderAlbums(mode, selected) {
     remove.addEventListener("click", () => {
       albums.splice(i, 1);
       renderAlbums(currentMode(), $("selectedAlbum").value);
-      setMsg($("testResult"), "Album removed. Click Save to keep this change.");
+      setMsg($("testResult"), "Album removed.");
+      saveSoon(0);
     });
     li.append(text, remove);
     list.append(li);
@@ -401,7 +402,8 @@ $("addAlbum").addEventListener("click", async () => {
     albums.push({ name: info.name ?? "", url });
     $("newAlbumUrl").value = "";
     renderAlbums(currentMode(), $("selectedAlbum").value);
-    setMsg($("testResult"), `Added${info.name ? ` “${info.name}”` : ""}: ${info.photoCount} photos. Click Save to start using it.`, "ok");
+    setMsg($("testResult"), `Added${info.name ? ` “${info.name}”` : ""}: ${info.photoCount} photos. `, "ok");
+    saveSoon(0);
   } catch (e) {
     setMsg($("testResult"), String(e), "err");
   } finally {
@@ -428,7 +430,8 @@ $("testBackup").addEventListener("click", async () => {
     const r = await invoke("test_backup_domain", { domain: $("backupDomain").value.trim(), albumUrl: albums[0].url });
     // Keep the address that actually worked (e.g. with Immich's port 2283).
     $("backupDomain").value = r.server;
-    setMsg($("testBackupResult"), `Connected through ${r.server}: ${r.photoCount} photos in “${albumTitle(albums[0])}”. Click Save to keep it.`, "ok");
+    setMsg($("testBackupResult"), `Connected through ${r.server}: ${r.photoCount} photos in “${albumTitle(albums[0])}”. Saved.`, "ok");
+    saveSoon(0);
   } catch (e) {
     setMsg($("testBackupResult"), String(e), "err");
   } finally {
@@ -436,13 +439,34 @@ $("testBackup").addEventListener("click", async () => {
   }
 });
 
-$("save").addEventListener("click", async () => {
+// Settings save as soon as they change (no Save button). Saves run one
+// at a time, a moment after the last change, so quick clicks become one save.
+let saveTimer = null;
+let saving = Promise.resolve();
+function saveSoon(delay = 300) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => (saving = saving.then(saveNow)), delay);
+}
+async function saveNow() {
   try {
     const next = readForm();
-    await invoke("save_config", { config: next });
-    await invoke("set_autostart", { enabled: $("autostart").checked }).catch(() => {});
+    const newPhoto = await invoke("save_config", { config: next });
     config = next;
-    setMsg($("status"), next.albums.length ? "Saved. Changing wallpaper…" : "Saved.", "ok");
+    setMsg($("status"), newPhoto ? "Saved. Changing wallpaper…" : "Saved.", "ok");
+  } catch (e) {
+    setMsg($("status"), String(e), "err");
+    // A bad backup address: also say so next to the field.
+    if (String(e).startsWith("Backup address")) setMsg($("testBackupResult"), String(e), "err");
+  }
+}
+for (const id of [...boolFields, "selectedAlbum", "interval", "orientation", "backupDomain"]) {
+  $(id).addEventListener("change", () => saveSoon());
+}
+document.querySelectorAll('input[name="albumMode"]').forEach((r) => r.addEventListener("change", () => saveSoon()));
+$("autostart").addEventListener("change", async () => {
+  try {
+    await invoke("set_autostart", { enabled: $("autostart").checked });
+    setMsg($("status"), "Saved.", "ok");
   } catch (e) {
     setMsg($("status"), String(e), "err");
   }

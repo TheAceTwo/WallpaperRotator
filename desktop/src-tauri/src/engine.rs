@@ -67,6 +67,8 @@ pub struct Engine {
     lock_screen_busy: tokio::sync::Mutex<()>,
     /// Wakes the scheduler (settings changed / resumed).
     pub wake: Notify,
+    /// With `wake`: change the photo now (settings changed what's shown).
+    pub change_now: std::sync::atomic::AtomicBool,
     /// Pictures the live wallpaper shows (main monitor, other monitors), so
     /// Windows can be handed them when it stops.
     live_files: Mutex<Option<(PathBuf, PathBuf)>>,
@@ -85,6 +87,7 @@ impl Engine {
             lock_screen_busy: tokio::sync::Mutex::new(()),
             fetch_note: Mutex::new(String::new()),
             wake: Notify::new(),
+            change_now: std::sync::atomic::AtomicBool::new(false),
             live_files: Mutex::new(None),
         }
     }
@@ -655,8 +658,12 @@ impl Engine {
             let wait = schedule::secs_until_due(last, cfg.interval_minutes, now_secs()).max(60);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(wait)), if ready => {}
-                // Settings saved / resumed: change now so the user sees the effect.
-                _ = self.wake.notified() => { force = true; user_asked = true; }
+                // Settings saved / resumed: re-check the timer, and change now
+                // if the settings changed which photos are shown.
+                _ = self.wake.notified() => {
+                    force = self.change_now.swap(false, std::sync::atomic::Ordering::SeqCst);
+                    user_asked = force;
+                }
             }
         }
     }

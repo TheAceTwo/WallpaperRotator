@@ -49,8 +49,10 @@ fn get_config(app: AppHandle) -> Config {
     engine(&app).config()
 }
 
+/// Save settings. Returns whether a new photo is being put up because of
+/// the change (see `Config::needs_new_photo`).
 #[tauri::command]
-fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
+fn save_config(app: AppHandle, config: Config) -> Result<bool, String> {
     let mut config = config;
     config.migrate();
     for a in &mut config.albums {
@@ -72,6 +74,7 @@ fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
         || old.backup_domain != config.backup_domain
         || old.use_backup_domain != config.use_backup_domain
         || old.always_use_backup != config.always_use_backup;
+    let new_photo = old.needs_new_photo(&config) && config.has_albums() && !config.paused;
     let live_was_on = engine::live_on(&old);
     let live_now_on = engine::live_on(&config);
     *eng.config.lock().unwrap() = config;
@@ -91,8 +94,12 @@ fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
     // Drop cached photos that no longer fit (other albums/orientation) and refill.
     eng.settings_changed(&app);
     refresh_tray(&app);
+    if new_photo {
+        eng.change_now.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    // Wake the scheduler either way: the interval may have changed.
     eng.wake.notify_one();
-    Ok(())
+    Ok(new_photo)
 }
 
 #[derive(Serialize)]
