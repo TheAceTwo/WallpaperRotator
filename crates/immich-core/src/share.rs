@@ -72,24 +72,84 @@ impl ShareLink {
 
 /// Normalise a server address such as `https://192.168.1.123:2283` to
 /// `scheme://host[:port]`. Anything after the address is ignored, so pasting
-/// a whole album link works too. Without a scheme, `https://` is assumed.
+/// a whole album link works too. Without a scheme, `http://` is assumed for
+/// home-network addresses (like a bare IP) and `https://` otherwise.
 pub fn parse_server(input: &str) -> Result<String, Error> {
+    let (scheme, host, port) = split_server(input)?;
+    Ok(match port {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// Immich's own port (what a LAN address answers on without a reverse proxy).
+pub const IMMICH_PORT: u16 = 2283;
+
+/// The addresses worth trying for what someone typed as a server address.
+/// Without a port, Immich's own port 2283 is tried too, so a bare LAN IP
+/// like `192.168.1.135` works without knowing about ports.
+pub fn server_candidates(input: &str) -> Result<Vec<String>, Error> {
+    let first = parse_server(input)?;
+    let (scheme, host, port) = split_server(input)?;
+    let mut out = vec![first];
+    if port.is_none() {
+        out.push(format!("{scheme}://{host}:{IMMICH_PORT}"));
+    }
+    Ok(out)
+}
+
+/// Scheme, host and explicit port. With no scheme typed, a home-network
+/// address (IP, `localhost`, `*.local`, `*.lan`, a single word) gets http,
+/// since Immich on a LAN usually has no certificate; anything else https.
+fn split_server(input: &str) -> Result<(String, String, Option<u16>), Error> {
     let input = input.trim();
-    let with_scheme = if input.contains("://") { input.to_string() } else { format!("https://{input}") };
+    let with_scheme = if input.contains("://") {
+        input.to_string()
+    } else {
+        let host_part = input.split(['/', '?', '#']).next().unwrap_or("");
+        let probe = Url::parse(&format!("http://{host_part}")).ok();
+        let local = probe.as_ref().and_then(|u| u.host()).is_some_and(|h| is_local_host(&h));
+        format!("{}://{input}", if local { "http" } else { "https" })
+    };
     let url = Url::parse(&with_scheme).map_err(|_| Error::InvalidShareLink("not a valid address".into()))?;
     if url.scheme() != "https" && url.scheme() != "http" {
         return Err(Error::InvalidShareLink("address must start with https:// or http://".into()));
     }
     let host = url.host_str().ok_or_else(|| Error::InvalidShareLink("address has no host".into()))?;
-    Ok(match url.port() {
-        Some(p) => format!("{}://{}:{}", url.scheme(), host, p),
-        None => format!("{}://{}", url.scheme(), host),
-    })
+    Ok((url.scheme().to_string(), host.to_string(), url.port()))
+}
+
+fn is_local_host(h: &url::Host<&str>) -> bool {
+    match h {
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) => true,
+        url::Host::Domain(d) => {
+            let d = d.to_ascii_lowercase();
+            !d.contains('.') || d.ends_with(".local") || d.ends_with(".lan") || d.ends_with(".home.arpa")
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_addresses() {
+        assert_eq!(parse_server("192.168.1.135").unwrap(), "http://192.168.1.135");
+        assert_eq!(parse_server("nas.local:2283").unwrap(), "http://nas.local:2283");
+        assert_eq!(parse_server("photos.example.com").unwrap(), "https://photos.example.com");
+        assert_eq!(parse_server("https://192.168.1.135/").unwrap(), "https://192.168.1.135");
+        assert_eq!(
+            server_candidates("192.168.1.135").unwrap(),
+            ["http://192.168.1.135", "http://192.168.1.135:2283"]
+        );
+        assert_eq!(
+            server_candidates("http://192.168.1.135").unwrap(),
+            ["http://192.168.1.135", "http://192.168.1.135:2283"]
+        );
+        assert_eq!(server_candidates("http://192.168.1.135:2283").unwrap(), ["http://192.168.1.135:2283"]);
+        assert!(server_candidates("ftp://x").is_err());
+    }
 
     #[test]
     fn parses_key_links() {
@@ -118,7 +178,7 @@ mod tests {
     fn parses_server_addresses() {
         assert_eq!(parse_server("https://192.168.1.123:2283").unwrap(), "https://192.168.1.123:2283");
         assert_eq!(parse_server(" http://100.64.0.5:2283/s/album ").unwrap(), "http://100.64.0.5:2283");
-        assert_eq!(parse_server("192.168.1.123:2283").unwrap(), "https://192.168.1.123:2283");
+        assert_eq!(parse_server("192.168.1.123:2283").unwrap(), "http://192.168.1.123:2283");
         assert!(parse_server("ftp://x").is_err());
     }
 

@@ -1,4 +1,4 @@
-import { parseServer, parseShareLink } from "./immich.js";
+import { parseShareLink, serverCandidates } from "./immich.js";
 import { DEFAULTS, getSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -24,7 +24,7 @@ async function showStatus() {
  */
 function requestHostAccess(albumUrls, backupDomain) {
   const servers = albumUrls.filter(Boolean).map((u) => parseShareLink(u).server);
-  if (backupDomain) servers.push(parseServer(backupDomain));
+  if (backupDomain) servers.push(...serverCandidates(backupDomain));
   const origins = [...new Set(servers)].map((s) => `${s}/*`);
   return chrome.permissions.request({ origins }).then((granted) => {
     if (!granted) throw new Error("Chrome needs permission to reach your photo server.");
@@ -45,6 +45,7 @@ async function init() {
   albums = s.albums.map((a) => ({ ...a }));
   $("backupDomain").value = s.backupDomain;
   $("useBackupDomain").checked = s.useBackupDomain;
+  $("alwaysUseBackup").checked = !!s.alwaysUseBackup;
   renderAlbums(s.albumMode, s.selectedAlbum);
   showBackupRow();
   const interval = $("interval");
@@ -141,6 +142,7 @@ $("newAlbumUrl").addEventListener("keydown", (e) => {
 
 function showBackupRow() {
   $("backupLinkRow").hidden = !$("useBackupDomain").checked;
+  $("alwaysBackupRow").hidden = !$("useBackupDomain").checked;
 }
 $("useBackupDomain").addEventListener("change", showBackupRow);
 
@@ -156,7 +158,11 @@ $("testBackup").addEventListener("click", () => {
   msg($("testBackupResult"), "Checking…");
   access
     .then(() => send({ type: "testBackup", domain, url: albums[0].url }))
-    .then((r) => msg($("testBackupResult"), `Connected through the backup address: ${r.count} photos in “${albumTitle(albums[0])}”.`, "ok"))
+    .then((r) => {
+      // Keep the address that actually worked (e.g. with Immich's port 2283).
+      $("backupDomain").value = r.server;
+      msg($("testBackupResult"), `Connected through ${r.server}: ${r.count} photos in “${albumTitle(albums[0])}”. Click Save to keep it.`, "ok");
+    })
     .catch((e) => msg($("testBackupResult"), e.message, "err"));
 });
 
@@ -168,6 +174,7 @@ $("save").addEventListener("click", () => {
     selectedAlbum: $("selectedAlbum").value,
     useBackupDomain: $("useBackupDomain").checked,
     backupDomain: $("backupDomain").value.trim(),
+    alwaysUseBackup: $("alwaysUseBackup").checked,
     intervalMinutes: Number($("interval").value),
     orientation: $("orientation").value,
     preferOriginal: $("preferOriginal").checked,

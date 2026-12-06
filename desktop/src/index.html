@@ -45,10 +45,10 @@
       <div id="backupLinkRow" hidden>
         <label for="backupDomain">Backup address</label>
         <div class="row">
-          <input id="backupDomain" type="url" placeholder="https://192.168.1.123:2283" autocomplete="off" spellcheck="false" />
+          <input id="backupDomain" type="url" placeholder="192.168.1.123" autocomplete="off" spellcheck="false" />
           <button id="testBackup" type="button" class="secondary">Test</button>
         </div>
-        <p id="testBackupResult" class="hint">Same Immich server at another address (home network or Tailscale). Used for every album when the main address can't be reached.</p>
+        <p id="testBackupResult" class="hint">Same Immich server at another address, like its home network IP. Used for every album when the main address can't be reached.</p>
       </div>
     </section>
 
@@ -113,6 +113,9 @@
     <details class="card">
       <summary>Advanced</summary>
       <label class="check"><input id="useBackupDomain" type="checkbox" /> Use a backup address if the main one can't be reached</label>
+      <div id="alwaysBackupRow" hidden>
+        <label class="check indent"><input id="alwaysUseBackup" type="checkbox" /> Always use the backup address (to check that it works)</label>
+      </div>
       <div id="perDesktopRow" hidden>
         <label class="check"><input id="perVirtualDesktop" type="checkbox" /> <span id="perDesktopLabel">Use a different photo on each virtual desktop</span></label>
         <p id="perDesktopHint" class="hint"></p>

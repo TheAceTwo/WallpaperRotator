@@ -42,6 +42,8 @@ pub struct Config {
     pub use_backup_domain: bool,
     /// e.g. https://192.168.1.123:2283
     pub backup_domain: String,
+    /// Use only the backup address (to check it works).
+    pub always_use_backup: bool,
     /// Before 0.1.9: a single album link and a whole backup link. Read once
     /// and moved into `albums` / `backup_domain` (see `migrate`).
     #[serde(skip_serializing)]
@@ -99,6 +101,7 @@ impl Default for Config {
             selected_album: String::new(),
             use_backup_domain: false,
             backup_domain: String::new(),
+            always_use_backup: false,
             share_url: String::new(),
             use_backup_link: false,
             backup_share_url: String::new(),
@@ -163,10 +166,19 @@ impl Config {
         }
     }
 
-    /// The backup server address, when turned on and filled in.
-    pub fn backup_server(&self) -> Option<&str> {
+    /// The backup server addresses to try, when turned on and filled in
+    /// (a bare IP also gets Immich's port 2283 tried).
+    pub fn backup_servers(&self) -> Vec<String> {
         let d = self.backup_domain.trim();
-        (self.use_backup_domain && !d.is_empty()).then_some(d)
+        if !self.use_backup_domain || d.is_empty() {
+            return vec![];
+        }
+        immich_core::server_candidates(d).unwrap_or_else(|_| vec![d.to_string()])
+    }
+
+    /// Only the backup address is used (Advanced option, for testing it).
+    pub fn backup_only(&self) -> bool {
+        self.always_use_backup && !self.backup_servers().is_empty()
     }
 
     /// Dim/blur for the main monitor.
@@ -251,7 +263,13 @@ mod tests {
         assert_eq!(c.active_album_urls(), vec!["https://x/s/b"]);
         c.selected_album = "https://gone/s/z".into();
         assert_eq!(c.active_album_urls(), vec!["https://x/s/a"], "falls back to the first");
-        assert_eq!(c.backup_server(), None);
+        assert!(c.backup_servers().is_empty());
+        c.use_backup_domain = true;
+        c.backup_domain = "192.168.1.135".into();
+        assert_eq!(c.backup_servers(), ["http://192.168.1.135", "http://192.168.1.135:2283"]);
+        assert!(!c.backup_only());
+        c.always_use_backup = true;
+        assert!(c.backup_only());
     }
 }
 

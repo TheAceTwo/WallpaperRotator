@@ -11,6 +11,7 @@ export const DEFAULTS = {
   /** Same album links on another server (home network / Tailscale). */
   useBackupDomain: false,
   backupDomain: "",
+  alwaysUseBackup: false,
   intervalMinutes: 60,
   orientation: "landscape",
   preferOriginal: true,

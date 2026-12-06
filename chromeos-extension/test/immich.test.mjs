@@ -1,7 +1,7 @@
 // Run: node --test chromeos-extension/test/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ImmichClient, UnauthorizedError, activeAlbumUrls, linkOrder, parseServer, parseShareLink, pick, tryLinks, withServer } from "../immich.js";
+import { ImmichClient, UnauthorizedError, activeAlbumUrls, linkOrder, parseServer, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "../immich.js";
 
 /** Fake fetch routing on pathname (+ optional query predicate). */
 function fakeFetch(routes) {
@@ -87,6 +87,8 @@ test("linkOrder: main first, backup second, last working link first", () => {
   assert.deepEqual(linkOrder(m, b), [m, b]);
   assert.deepEqual(linkOrder(m, b, b), [b, m]);
   assert.deepEqual(linkOrder(m, m), [m]);
+  assert.deepEqual(linkOrder(m, ["http://h", "http://h:2283"], null, true), ["http://h", "http://h:2283"], "backup only");
+  assert.deepEqual(linkOrder(m, [], null, true), [m], "backup only, none set");
 });
 
 test("tryLinks falls back to the backup when the main link can't be reached", async () => {
@@ -115,7 +117,11 @@ test("tryLinks names both links when neither works", async () => {
 test("parseServer keeps just the address", () => {
   assert.equal(parseServer("https://192.168.1.123:2283"), "https://192.168.1.123:2283");
   assert.equal(parseServer(" http://100.64.0.5:2283/s/album "), "http://100.64.0.5:2283");
-  assert.equal(parseServer("192.168.1.123:2283"), "https://192.168.1.123:2283");
+  assert.equal(parseServer("192.168.1.123:2283"), "http://192.168.1.123:2283");
+  assert.equal(parseServer("192.168.1.135"), "http://192.168.1.135");
+  assert.equal(parseServer("photos.example.com"), "https://photos.example.com");
+  assert.deepEqual(serverCandidates("192.168.1.135"), ["http://192.168.1.135", "http://192.168.1.135:2283"]);
+  assert.deepEqual(serverCandidates("http://192.168.1.135:2283"), ["http://192.168.1.135:2283"]);
   assert.throws(() => parseServer("ftp://x"));
 });
 

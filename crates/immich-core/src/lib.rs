@@ -9,7 +9,7 @@ pub mod share;
 pub use client::{Image, ImmichClient, ListSource};
 pub use model::{Asset, Orientation};
 pub use picker::{pick, History};
-pub use share::{parse_server, ShareAuth, ShareLink};
+pub use share::{parse_server, server_candidates, IMMICH_PORT, ShareAuth, ShareLink};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

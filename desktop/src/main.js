@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
-const boolFields = ["setDesktop", "setLockScreen", "separateLockImage", "preferOriginal", "allowPolicyLockScreen", "autoUpdate", "changeOnStartup", "changeOnUnlock", "pauseDuringFullscreen", "useBackupDomain", "smoothTransitions", "perVirtualDesktop", "liveWallpaper"];
+const boolFields = ["setDesktop", "setLockScreen", "separateLockImage", "preferOriginal", "allowPolicyLockScreen", "autoUpdate", "changeOnStartup", "changeOnUnlock", "pauseDuringFullscreen", "useBackupDomain", "alwaysUseBackup", "smoothTransitions", "perVirtualDesktop", "liveWallpaper"];
 
 let config = null;
 
@@ -415,6 +415,7 @@ $("newAlbumUrl").addEventListener("keydown", (e) => {
 // The backup address field only shows while the Advanced option is on.
 function showBackupRow() {
   $("backupLinkRow").hidden = !$("useBackupDomain").checked;
+  $("alwaysBackupRow").hidden = !$("useBackupDomain").checked;
 }
 $("useBackupDomain").addEventListener("change", showBackupRow);
 
@@ -424,8 +425,10 @@ $("testBackup").addEventListener("click", async () => {
   btn.disabled = true;
   setMsg($("testBackupResult"), "Checking…");
   try {
-    const n = await invoke("test_backup_domain", { domain: $("backupDomain").value.trim(), albumUrl: albums[0].url });
-    setMsg($("testBackupResult"), `Connected through the backup address: ${n} photos in “${albumTitle(albums[0])}”.`, "ok");
+    const r = await invoke("test_backup_domain", { domain: $("backupDomain").value.trim(), albumUrl: albums[0].url });
+    // Keep the address that actually worked (e.g. with Immich's port 2283).
+    $("backupDomain").value = r.server;
+    setMsg($("testBackupResult"), `Connected through ${r.server}: ${r.photoCount} photos in “${albumTitle(albums[0])}”. Click Save to keep it.`, "ok");
   } catch (e) {
     setMsg($("testBackupResult"), String(e), "err");
   } finally {

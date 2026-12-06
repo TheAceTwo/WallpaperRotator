@@ -70,7 +70,8 @@ fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
     let old = eng.config();
     let links_changed = old.albums != config.albums
         || old.backup_domain != config.backup_domain
-        || old.use_backup_domain != config.use_backup_domain;
+        || old.use_backup_domain != config.use_backup_domain
+        || old.always_use_backup != config.always_use_backup;
     let live_was_on = engine::live_on(&old);
     let live_now_on = engine::live_on(&config);
     *eng.config.lock().unwrap() = config;
@@ -108,7 +109,7 @@ async fn inspect_album(url: String, backup_domain: Option<String>) -> Result<Alb
     let link = ShareLink::parse(&url).map_err(|e| e.to_string())?;
     let mut servers = vec![link.server.clone()];
     if let Some(b) = backup_domain.filter(|b| !b.trim().is_empty()) {
-        servers.push(immich_core::parse_server(&b).map_err(|e| format!("Backup address: {e}"))?);
+        servers.extend(immich_core::server_candidates(&b).map_err(|e| format!("Backup address: {e}"))?);
     }
     let mut errors = Vec::new();
     for server in servers {
@@ -124,14 +125,30 @@ async fn inspect_album(url: String, backup_domain: Option<String>) -> Result<Alb
     Err(errors.join(" · "))
 }
 
-/// Check that an album is reachable through the backup address.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupTest {
+    /// The address that worked (e.g. with Immich's port 2283 added).
+    server: String,
+    photo_count: usize,
+}
+
+/// Check that an album is reachable through the backup address, trying
+/// Immich's port 2283 too when no port was typed.
 #[tauri::command]
-async fn test_backup_domain(domain: String, album_url: String) -> Result<usize, String> {
-    let server = immich_core::parse_server(&domain).map_err(|e| e.to_string())?;
-    let link = ShareLink::parse(&album_url).map_err(|e| e.to_string())?.with_server(&server);
-    let client = ImmichClient::new(link).map_err(|e| e.to_string())?;
-    let assets = client.list_assets().await.map_err(|e| e.to_string())?;
-    Ok(assets.iter().filter(|a| a.is_image).count())
+async fn test_backup_domain(domain: String, album_url: String) -> Result<BackupTest, String> {
+    let link = ShareLink::parse(&album_url).map_err(|e| e.to_string())?;
+    let mut errors = Vec::new();
+    for server in immich_core::server_candidates(&domain).map_err(|e| e.to_string())? {
+        let client = ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?;
+        match client.list_assets().await {
+            Ok(assets) => {
+                return Ok(BackupTest { server, photo_count: assets.iter().filter(|a| a.is_image).count() });
+            }
+            Err(e) => errors.push(format!("{server}: {e}")),
+        }
+    }
+    Err(errors.join(" · "))
 }
 
 #[tauri::command]

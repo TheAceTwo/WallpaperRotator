@@ -1,5 +1,5 @@
 // Service worker: schedules and applies wallpapers on ChromeOS.
-import { ImmichClient, activeAlbumUrls, linkOrder, parseServer, parseShareLink, pick, tryLinks, withServer } from "./immich.js";
+import { ImmichClient, activeAlbumUrls, linkOrder, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "./immich.js";
 import { getSettings, hasAlbums } from "./settings.js";
 import { prepareImage } from "./image.js";
 
@@ -27,8 +27,8 @@ async function schedule() {
 async function withLinks(s, albumUrl, fn) {
   const link = parseShareLink(albumUrl);
   const { lastGoodServer } = await chrome.storage.local.get("lastGoodServer");
-  const backup = s.useBackupDomain && s.backupDomain ? parseServer(s.backupDomain) : "";
-  const servers = linkOrder(link.server, backup, lastGoodServer);
+  const backups = s.useBackupDomain && s.backupDomain ? serverCandidates(s.backupDomain) : [];
+  const servers = linkOrder(link.server, backups, lastGoodServer, !!s.alwaysUseBackup);
   return tryLinks(servers, link.server, fn, (server) => chrome.storage.local.set({ lastGoodServer: server }),
     (server) => new ImmichClient(withServer(link, server)));
 }
@@ -154,7 +154,7 @@ chrome.idle.onStateChanged.addListener(async (state) => {
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "sync") return;
-  const links = ["albums", "albumMode", "selectedAlbum", "useBackupDomain", "backupDomain"];
+  const links = ["albums", "albumMode", "selectedAlbum", "useBackupDomain", "backupDomain", "alwaysUseBackup"];
   if (links.some((k) => k in changes)) await chrome.storage.local.remove("listCache");
   if ([...links, "intervalMinutes", "paused"].some((k) => k in changes)) await schedule();
 });
@@ -172,7 +172,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     (async () => {
       const link = parseShareLink(msg.url);
       const servers = [link.server];
-      if (msg.backupDomain) servers.push(parseServer(msg.backupDomain));
+      if (msg.backupDomain) servers.push(...serverCandidates(msg.backupDomain));
       return tryLinks(servers, link.server, async (c) => {
         const assets = await c.listAssets();
         return { name: await c.albumName().catch(() => null), count: assets.filter((a) => a.isImage).length };
@@ -185,11 +185,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   if (msg?.type === "testBackup") {
     (async () => {
-      const link = withServer(parseShareLink(msg.url), parseServer(msg.domain));
-      const assets = await new ImmichClient(link).listAssets();
-      return assets.filter((a) => a.isImage).length;
+      // Try as typed, then with Immich's port 2283; report the one that worked.
+      const link = parseShareLink(msg.url);
+      const errors = [];
+      for (const server of serverCandidates(msg.domain)) {
+        try {
+          const assets = await new ImmichClient(withServer(link, server)).listAssets();
+          return { server, count: assets.filter((a) => a.isImage).length };
+        } catch (e) {
+          errors.push(`${server}: ${e.message || e}`);
+        }
+      }
+      throw new Error(errors.join(" · "));
     })().then(
-      (count) => reply({ ok: true, count }),
+      (r) => reply({ ok: true, ...r }),
       (e) => reply({ ok: false, error: String(e.message || e) }),
     );
     return true;

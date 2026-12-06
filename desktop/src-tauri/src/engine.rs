@@ -104,7 +104,7 @@ impl Engine {
     fn links(&self, cfg: &Config, album_url: &str) -> Result<Vec<(String, ImmichClient)>, String> {
         let link = ShareLink::parse(album_url).map_err(|e| e.to_string())?;
         let last_good = self.last_good_server.lock().unwrap().clone();
-        schedule::link_order(&link.server, cfg.backup_server(), last_good.as_deref())
+        schedule::link_order(&link.server, &cfg.backup_servers(), last_good.as_deref(), cfg.backup_only())
             .into_iter()
             .map(|server| {
                 let client = ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?;
@@ -115,13 +115,15 @@ impl Engine {
 
     /// Combine per-address errors into one readable message.
     fn link_errors(cfg: &Config, errors: Vec<(String, String)>) -> String {
+        let backups = cfg.backup_servers();
         if errors.len() == 1 {
-            return errors.into_iter().next().map(|(_, e)| e).unwrap_or_default();
+            let (server, e) = errors.into_iter().next().unwrap_or_default();
+            return if cfg.backup_only() && backups.contains(&server) { format!("Backup address (always on): {e}") } else { e };
         }
         errors
             .into_iter()
             .map(|(server, e)| {
-                let which = if Some(server.as_str()) == cfg.backup_server() { "Backup address" } else { "Main address" };
+                let which = if backups.contains(&server) { format!("Backup address {server}") } else { "Main address".into() };
                 format!("{which}: {e}")
             })
             .collect::<Vec<_>>()

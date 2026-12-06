@@ -64,10 +64,15 @@ pub fn secs_until_due(last_changed: Option<u64>, interval_minutes: u32, now: u64
 
 /// Links to try, in order: the main link, then the backup (if enabled and
 /// different), except that whichever worked last time goes first.
-pub fn link_order(main: &str, backup: Option<&str>, last_good: Option<&str>) -> Vec<String> {
-    let mut urls = vec![main.trim().to_string()];
-    if let Some(b) = backup.map(str::trim).filter(|b| !b.is_empty() && *b != urls[0]) {
-        urls.push(b.to_string());
+/// With `backup_only` (and some backup address set), only the backup
+/// addresses are used — for checking that the backup really works.
+pub fn link_order(main: &str, backups: &[String], last_good: Option<&str>, backup_only: bool) -> Vec<String> {
+    let backups: Vec<String> = backups.iter().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).collect();
+    let mut urls = if backup_only && !backups.is_empty() { vec![] } else { vec![main.trim().to_string()] };
+    for b in backups {
+        if !urls.contains(&b) {
+            urls.push(b);
+        }
     }
     if let Some(i) = last_good.and_then(|g| urls.iter().position(|u| u == g)) {
         urls.swap(0, i);
@@ -138,13 +143,16 @@ mod tests {
 
     #[test]
     fn link_order_rules() {
-        let (m, b) = ("https://public/share/k", "http://100.64.0.5:2283/share/k");
-        assert_eq!(link_order(m, None, None), [m]);
-        assert_eq!(link_order(m, Some(b), None), [m, b], "main first by default");
-        assert_eq!(link_order(m, Some(b), Some(b)), [b, m], "last working link first");
-        assert_eq!(link_order(m, Some("  "), None), [m], "empty backup ignored");
-        assert_eq!(link_order(m, Some(m), None), [m], "same link not tried twice");
-        assert_eq!(link_order(m, None, Some(b)), [m], "backup turned off");
+        let (m, b, b2) = ("https://public", "http://192.168.1.5", "http://192.168.1.5:2283");
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(link_order(m, &[], None, false), [m]);
+        assert_eq!(link_order(m, &s(&[b, b2]), None, false), [m, b, b2], "main first by default");
+        assert_eq!(link_order(m, &s(&[b, b2]), Some(b2), false), [b2, b, m], "last working address first");
+        assert_eq!(link_order(m, &s(&["  "]), None, false), [m], "empty backup ignored");
+        assert_eq!(link_order(m, &s(&[m]), None, false), [m], "same address not tried twice");
+        assert_eq!(link_order(m, &[], Some(b), false), [m], "backup turned off");
+        assert_eq!(link_order(m, &s(&[b, b2]), Some(m), true), [b, b2], "backup only");
+        assert_eq!(link_order(m, &[], None, true), [m], "backup only, but none set");
     }
 
     #[test]

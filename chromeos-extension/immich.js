@@ -21,22 +21,52 @@ export function parseShareLink(input) {
   return { server: url.origin, authParam: auth[0], authValue: auth[1] };
 }
 
-/**
- * Normalise a server address like "https://192.168.1.123:2283" to its origin.
- * Anything after the address is ignored; no scheme means https://.
- */
-export function parseServer(input) {
+/** Immich's own port (what a LAN address answers on without a reverse proxy). */
+export const IMMICH_PORT = 2283;
+
+/** Home-network hosts: IPs, localhost, *.local, *.lan, single words. */
+function isLocalHost(host) {
+  const h = host.toLowerCase();
+  return /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.startsWith("[") || !h.includes(".") ||
+    h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home.arpa");
+}
+
+function serverUrl(input) {
   const raw = String(input || "").trim();
   let url;
   try {
-    url = new URL(raw.includes("://") ? raw : `https://${raw}`);
+    if (raw.includes("://")) url = new URL(raw);
+    else {
+      url = new URL(`http://${raw}`);
+      if (!isLocalHost(url.hostname)) url = new URL(`https://${raw}`);
+    }
   } catch {
     throw new Error("Not a valid address.");
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("The address must start with https:// or http://");
   }
-  return url.origin;
+  return url;
+}
+
+/**
+ * Normalise a server address like "https://192.168.1.123:2283" to its origin.
+ * Anything after the address is ignored. With no scheme, home-network
+ * addresses (like a bare IP) get http://, anything else https://.
+ */
+export function parseServer(input) {
+  return serverUrl(input).origin;
+}
+
+/**
+ * Addresses worth trying for a typed server address: as given, plus
+ * Immich's port 2283 when no port was typed (so a bare LAN IP just works).
+ */
+export function serverCandidates(input) {
+  const url = serverUrl(input);
+  const out = [url.origin];
+  if (!url.port) out.push(`${url.protocol}//${url.hostname}:${IMMICH_PORT}`);
+  return out;
 }
 
 /** The same album link on another server (only the address changes). */
@@ -179,13 +209,14 @@ export class ImmichClient {
 }
 
 /**
- * Servers (or links) to try, in order: main, then backup (if set and
- * different), except that whichever worked last time goes first.
+ * Servers (or links) to try, in order: main, then the backup addresses (if
+ * set and different), except that whichever worked last time goes first.
+ * With `backupOnly` (and a backup set), only the backup addresses are used.
  */
-export function linkOrder(main, backup, lastGood) {
-  const urls = [String(main || "").trim()];
-  const b = String(backup || "").trim();
-  if (b && b !== urls[0]) urls.push(b);
+export function linkOrder(main, backups, lastGood, backupOnly = false) {
+  const bs = [].concat(backups || []).map((b) => String(b || "").trim()).filter(Boolean);
+  const urls = backupOnly && bs.length ? [] : [String(main || "").trim()];
+  for (const b of bs) if (!urls.includes(b)) urls.push(b);
   const i = lastGood ? urls.indexOf(lastGood) : -1;
   if (i > 0) [urls[0], urls[i]] = [urls[i], urls[0]];
   return urls;
