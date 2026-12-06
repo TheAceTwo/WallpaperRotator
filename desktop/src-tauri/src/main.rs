@@ -154,7 +154,7 @@ async fn test_backup_domain(domain: String, album_url: String) -> Result<BackupT
 #[tauri::command]
 async fn next_wallpaper(app: AppHandle) -> Result<Status, String> {
     let eng = engine(&app);
-    eng.rotate(&app).await?;
+    eng.rotate(&app, true).await?;
     Ok(eng.status())
 }
 
@@ -374,7 +374,7 @@ pub(crate) fn refresh_tray(app: &AppHandle) {
 fn spawn_rotate(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = engine(&app).rotate(&app).await;
+        let _ = engine(&app).rotate(&app, true).await;
     });
 }
 

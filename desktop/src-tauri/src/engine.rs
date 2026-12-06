@@ -62,6 +62,9 @@ pub struct Engine {
     fetch_note: Mutex<String>,
     /// Only one cache refill at a time.
     refilling: tokio::sync::Mutex<()>,
+    /// Held while the lock screen is being updated (after a change, in the
+    /// background), so its picture isn't tidied away underneath it.
+    lock_screen_busy: tokio::sync::Mutex<()>,
     /// Wakes the scheduler (settings changed / resumed).
     pub wake: Notify,
     /// Pictures the live wallpaper shows (main monitor, other monitors), so
@@ -79,6 +82,7 @@ impl Engine {
             last_good_server: Mutex::new(None),
             busy: tokio::sync::Mutex::new(()),
             refilling: tokio::sync::Mutex::new(()),
+            lock_screen_busy: tokio::sync::Mutex::new(()),
             fetch_note: Mutex::new(String::new()),
             wake: Notify::new(),
             live_files: Mutex::new(None),
@@ -207,10 +211,12 @@ impl Engine {
     }
 
     /// Change the wallpaper now. Records the outcome in `status`.
-    pub async fn rotate(&self, app: &AppHandle) -> Result<(), String> {
+    /// `hurry`: someone is waiting for it (pressed Next), so prepare the
+    /// photo at normal priority instead of the gentle background priority.
+    pub async fn rotate(&self, app: &AppHandle, hurry: bool) -> Result<(), String> {
         let result = {
             let _guard = self.busy.lock().await;
-            self.rotate_inner(app).await
+            self.rotate_inner(app, hurry).await
         };
         {
             let mut st = self.status.lock().unwrap();
@@ -237,7 +243,7 @@ impl Engine {
         result
     }
 
-    async fn rotate_inner(&self, app: &AppHandle) -> Result<(), String> {
+    async fn rotate_inner(&self, app: &AppHandle, hurry: bool) -> Result<(), String> {
         let cfg = self.config();
         if !cfg.has_albums() {
             return Err("Add an Immich album in Settings first.".into());
@@ -319,7 +325,7 @@ impl Engine {
             st.current_lock_original = lock_orig.clone();
             st.current_extra_originals = extra_origs.clone();
         }
-        self.apply_originals(app, &cfg, &dir, desktop_orig, extra_origs, lock_orig, stamp).await
+        self.apply_originals(app, &cfg, &dir, desktop_orig, extra_origs, lock_orig, stamp, hurry).await
     }
 
     /// Drop cached photos that don't match the current settings.
@@ -429,7 +435,7 @@ impl Engine {
         let want_lock = cfg.set_lock_screen && wallsetter::SUPPORTS_SEPARATE_LOCK_SCREEN;
         let lock_orig = lock_orig.filter(|p| want_lock && p.exists());
         let dir = config::wallpaper_dir(app);
-        let result = self.apply_originals(app, &cfg, &dir, desktop_orig, extra_origs, lock_orig, now_millis()).await;
+        let result = self.apply_originals(app, &cfg, &dir, desktop_orig, extra_origs, lock_orig, now_millis(), true).await;
         if let Err(e) = &result {
             self.status.lock().unwrap().last_error = Some(e.clone());
         }
@@ -447,6 +453,7 @@ impl Engine {
         extra_origs: Vec<PathBuf>,
         lock_orig: Option<PathBuf>,
         stamp: u64,
+        hurry: bool,
     ) -> Result<(), String> {
         let prepare_started = Instant::now();
         let fit = screen_fit(app);
@@ -454,26 +461,36 @@ impl Engine {
         let other_fx = cfg.other_effects();
         let lock_fx = cfg.lock_effects();
 
-        let desktop_file = processed(&desktop_orig, dir, "desktop", stamp, main_fx, fit).await?;
         // Other monitors only need their own file when their effects differ
         // and there actually is another monitor.
         let multi = monitor_count(app).await > 1;
-        let other_file = if multi && other_fx != main_fx {
-            processed(&desktop_orig, dir, "other", stamp, other_fx, fit).await?
-        } else {
-            desktop_file.clone()
-        };
-        let lock_file = match lock_orig.clone() {
-            // Same photo and same effects as the desktop: reuse the file.
-            Some(l) if l == desktop_orig && lock_fx == main_fx => Some(desktop_file.clone()),
-            Some(l) => Some(processed(&l, dir, "lock", stamp, lock_fx, fit).await?),
-            None => None,
-        };
+        let own_other = multi && other_fx != main_fx;
+        // Same photo and same effects as the desktop: the lock screen reuses its file.
+        let own_lock = lock_orig.clone().filter(|l| !(*l == desktop_orig && lock_fx == main_fx));
+        // Prepared side by side (each is a separate decode + resize).
+        let (desktop_file, other_file, own_lock_file) = tokio::try_join!(
+            processed(&desktop_orig, dir, "desktop", stamp, main_fx, fit, hurry),
+            async {
+                if own_other {
+                    processed(&desktop_orig, dir, "other", stamp, other_fx, fit, hurry).await.map(Some)
+                } else {
+                    Ok(None)
+                }
+            },
+            async {
+                match &own_lock {
+                    Some(l) => processed(l, dir, "lock", stamp, lock_fx, fit, hurry).await.map(Some),
+                    None => Ok(None),
+                }
+            },
+        )?;
+        let other_file = other_file.unwrap_or_else(|| desktop_file.clone());
+        let lock_file = lock_orig.as_ref().map(|_| own_lock_file.unwrap_or_else(|| desktop_file.clone()));
 
         // Pictures for virtual desktops / Spaces 2..N (same dim & blur as the main monitor).
         let mut extra_files = Vec::new();
         for (i, orig) in extra_origs.iter().enumerate() {
-            extra_files.push(processed(orig, dir, &format!("vd{}", i + 1), stamp, main_fx, fit).await?);
+            extra_files.push(processed(orig, dir, &format!("vd{}", i + 1), stamp, main_fx, fit, hurry).await?);
         }
 
         let prepare_ms = prepare_started.elapsed().as_millis();
@@ -546,33 +563,7 @@ impl Engine {
             st.next_space_photo = 1;
         }
         let desktop_ms = desktop_started.elapsed().as_millis();
-        let lock_started = Instant::now();
-        let had_lock = lock_file.is_some();
-        if let Some(lock) = lock_file.clone() {
-            // Don't stack the lock-screen update on top of the desktop
-            // change: each makes Windows decode an image, and together they
-            // make a longer hitch.
-            if cfg.set_desktop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-            let allow_policy = cfg.allow_policy_lock_screen;
-            let res = tauri::async_runtime::spawn_blocking(move || wallsetter::set_lock_screen(&lock, allow_policy))
-                .await
-                .map_err(|e| e.to_string())?;
-            self.status.lock().unwrap().lock_screen_note = match res {
-                Ok(wallsetter::LockScreenMethod::Policy) => {
-                    Some("Lock screen set via system policy (admin).".into())
-                }
-                Ok(_) => None,
-                Err(e) => Some(format!("Lock screen not changed: {e}")),
-            };
-        }
-
-        let lock_ms = if had_lock {
-            format!("{}ms (incl. 3s wait)", lock_started.elapsed().as_millis())
-        } else {
-            "off".into()
-        };
+        let lock_ms = if lock_file.is_some() { "in background" } else { "off" };
         let fetch = std::mem::take(&mut *self.fetch_note.lock().unwrap());
         let fetch = if fetch.is_empty() { "re-apply".to_string() } else { fetch };
         let note = self.status.lock().unwrap().transition_note.clone().unwrap_or_default();
@@ -584,14 +575,47 @@ impl Engine {
             ),
         );
 
+        // Wait for an earlier lock-screen update to finish before tidying
+        // up, so its picture isn't deleted while Windows reads it.
+        drop(self.lock_screen_busy.lock().await);
         // Keep the previous picture too: Windows may still be fading from it.
-        let mut keep = vec![Some(desktop_orig), lock_orig, Some(desktop_file), Some(other_file), lock_file, prev_desktop];
+        let mut keep = vec![Some(desktop_orig), lock_orig, Some(desktop_file), Some(other_file), lock_file.clone(), prev_desktop];
         keep.extend(extra_origs.into_iter().map(Some));
         keep.extend(extra_files.into_iter().map(Some));
         cleanup(dir, &keep);
         let state = self.state.lock().unwrap().clone();
         let _ = config::save_state(app, &state);
+
+        // The lock screen isn't visible right now, so it's updated after the
+        // desktop, without holding up the next change.
+        if let Some(lock) = lock_file {
+            let (app2, set_desktop, live, allow_policy) =
+                (app.clone(), cfg.set_desktop, live_on(cfg), cfg.allow_policy_lock_screen);
+            tauri::async_runtime::spawn(async move { engine(&app2).update_lock_screen(&app2, lock, set_desktop, live, allow_policy).await });
+        }
         Ok(())
+    }
+
+    async fn update_lock_screen(&self, app: &AppHandle, lock: PathBuf, set_desktop: bool, live: bool, allow_policy: bool) {
+        let _guard = self.lock_screen_busy.lock().await;
+        let started = Instant::now();
+        // Don't stack the lock-screen update on top of Windows redrawing the
+        // desktop: each decodes an image, and together they make a longer
+        // hitch. The live wallpaper is drawn by the app, so no wait then.
+        if set_desktop && !live {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let res = tauri::async_runtime::spawn_blocking(move || wallsetter::set_lock_screen(&lock, allow_policy))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        self.status.lock().unwrap().lock_screen_note = match res {
+            Ok(wallsetter::LockScreenMethod::Policy) => Some("Lock screen set via system policy (admin).".into()),
+            Ok(_) => None,
+            Err(e) => Some(format!("Lock screen not changed: {e}")),
+        };
+        crate::diag::log(app, &format!("lock screen: {}ms", started.elapsed().as_millis()));
+        let _ = app.emit("status", self.status());
     }
 
     /// Background loop: optional change at startup, then every
@@ -622,7 +646,7 @@ impl Engine {
                 if !user_asked {
                     self.wait_out_fullscreen().await;
                 }
-                let _ = self.rotate(&app).await;
+                let _ = self.rotate(&app, user_asked).await;
             }
             force = false;
             user_asked = false;
@@ -712,7 +736,7 @@ impl Engine {
                     let last = self.state.lock().unwrap().last_changed.unwrap_or(0);
                     if now_secs().saturating_sub(last) >= MIN_GAP_SECS {
                         self.wait_out_fullscreen().await;
-                        let _ = self.rotate(&app).await;
+                        let _ = self.rotate(&app, false).await;
                     }
                 }
                 _ => {}
@@ -864,11 +888,14 @@ async fn processed(
     stamp: u64,
     fx: crate::effects::Effects,
     fit: Option<(u32, u32)>,
+    hurry: bool,
 ) -> Result<PathBuf, String> {
     let (orig, dst) = (orig.to_path_buf(), dir.join(format!("{prefix}-{stamp}.jpg")));
-    // Low priority: this work must never take CPU from games or the desktop.
+    // Low priority (must never take CPU from games or the desktop), unless
+    // someone pressed Next and is waiting for it.
     tauri::async_runtime::spawn_blocking(move || {
-        wallsetter::system::in_background(|| crate::effects::apply_effects(&orig, &dst, fx, fit))
+        let work = || crate::effects::apply_effects(&orig, &dst, fx, fit);
+        if hurry { work() } else { wallsetter::system::in_background(work) }
     })
         .await
         .map_err(|e| e.to_string())?
