@@ -33,6 +33,25 @@ To cut someone off, delete or regenerate the share link in Immich.
 > Each person pastes it into their own settings. Don't commit it: this repo
 > is public.
 
+### Signing in instead of share links
+People with an account on your server can click **Sign in** and tick their
+own albums and albums shared with them, without needing share links.
+
+- **Windows, Mac, Android:** the browser signs in (e.g. with Google) and comes
+  back to the app through `app.immich:///oauth-callback`, the same link
+  Immich's phone app uses. This needs OAuth's **Mobile redirect URI override**
+  turned on in Immich (Administration → Settings → OAuth), which Google
+  sign-in needs for the phone app anyway. On Android, if the Immich app is
+  installed too, Android asks which app to open: pick the launcher.
+- **Chromebook:** signs in on Immich's own page in a tab, then the extension
+  uses that sign-in once. No server setup needed. An API key can also be
+  pasted instead.
+
+Each device then makes itself a **read-only API key** (album and photo read,
+view, download) named like "Cody’s Wallpapers on <device>" and ends the
+sign-in session. To cut a device off, delete its key in Immich: Account
+settings → API keys.
+
 ---
 
 ## Installing
