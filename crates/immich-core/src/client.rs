@@ -1,7 +1,8 @@
-//! Minimal, read-only Immich client that authenticates with a shared-link key.
+//! Minimal, read-only Immich client that authenticates with a shared-link key,
+//! or (for albums chosen after signing in) with the account's API key.
 
 use crate::model::Asset;
-use crate::share::ShareLink;
+use crate::share::{ShareAuth, ShareLink};
 use crate::Error;
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
@@ -20,6 +21,7 @@ pub enum ListSource {
 pub struct ImmichClient {
     http: reqwest::Client,
     link: ShareLink,
+    api_key: Option<String>,
 }
 
 /// A downloaded image ready to be written to disk.
@@ -45,7 +47,13 @@ impl ImmichClient {
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Self { http, link })
+        Ok(Self { http, link, api_key: None })
+    }
+
+    /// The account's API key, for albums chosen after signing in.
+    pub fn with_api_key(mut self, key: Option<String>) -> Self {
+        self.api_key = key.filter(|k| !k.is_empty());
+        self
     }
 
     pub fn link(&self) -> &ShareLink {
@@ -54,15 +62,19 @@ impl ImmichClient {
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Response, Error> {
         let url = format!("{}{}", self.link.server, path);
-        let resp = self
-            .http
-            .get(url)
-            .query(&[self.link.auth_param()])
-            .query(query)
-            .send()
-            .await?;
+        let mut req = self.http.get(url);
+        if let Some(p) = self.link.auth_param() {
+            req = req.query(&[p]);
+        }
+        if let Some(k) = &self.api_key {
+            req = req.header("x-api-key", k);
+        }
+        let resp = req.query(query).send().await?;
         match resp.status() {
             s if s.is_success() => Ok(resp),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if self.link.is_account_album() => {
+                Err(Error::SignedOut)
+            }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Unauthorized),
             s => Err(Error::Status(s.as_u16(), path.to_string())),
         }
@@ -85,6 +97,10 @@ impl ImmichClient {
 
     /// The shared album's name, if the link is for an album.
     pub async fn album_name(&self) -> Result<Option<String>, Error> {
+        if let ShareAuth::Album(id) = &self.link.auth {
+            let album = self.get_json(&format!("/api/albums/{id}"), &[("withoutAssets", "true")]).await?;
+            return Ok(album.get("albumName").and_then(Value::as_str).map(str::to_string));
+        }
         let me = self.get_json("/api/shared-links/me", &[]).await?;
         Ok(me
             .get("album")
@@ -95,6 +111,9 @@ impl ImmichClient {
     }
 
     pub async fn list_assets_with_source(&self) -> Result<(Vec<Asset>, ListSource), Error> {
+        if let ShareAuth::Album(id) = &self.link.auth {
+            return self.album_assets(id).await;
+        }
         let me = self.get_json("/api/shared-links/me", &[]).await?;
 
         let direct = me.get("assets").map(Asset::parse_list).unwrap_or_default();
@@ -107,7 +126,12 @@ impl ImmichClient {
             return Ok((embedded, ListSource::Album));
         }
         let album_id = album.get("id").and_then(Value::as_str).ok_or(Error::Empty)?.to_string();
+        self.album_assets(&album_id).await
+    }
 
+    /// An album's assets: from `/api/albums/{id}`, or (newer servers leave
+    /// them out) the timeline API.
+    async fn album_assets(&self, album_id: &str) -> Result<(Vec<Asset>, ListSource), Error> {
         match self.get_json(&format!("/api/albums/{album_id}"), &[]).await {
             Ok(full) => {
                 let list = full.get("assets").map(Asset::parse_list).unwrap_or_default();
@@ -115,11 +139,11 @@ impl ImmichClient {
                     return Ok((list, ListSource::Album));
                 }
             }
-            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+            Err(e @ (Error::Unauthorized | Error::SignedOut)) => return Err(e),
             Err(_) => {} // fall through to the timeline API
         }
 
-        let list = self.list_via_timeline(&album_id).await?;
+        let list = self.list_via_timeline(album_id).await?;
         if list.is_empty() {
             Err(Error::Empty)
         } else {

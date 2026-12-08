@@ -183,4 +183,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 4px 0 0;
 .albums .album-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .albums .album-url { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #albumModeRow { margin-top: 4px; }
+/* Albums of the signed-in account, ticked to use them */
+.choices { list-style: none; margin: 4px 0 8px; padding: 0; max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 7px; }
+.choices li { padding: 2px 8px; }
+.choices label.check { margin: 4px 0; }
+.choices .muted { font-size: 12px; }
+.sub-label { margin-top: 10px; }
 .indent-select { margin: 6px 0 0 24px; width: calc(100% - 24px); }

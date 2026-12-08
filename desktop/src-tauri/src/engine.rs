@@ -111,10 +111,13 @@ impl Engine {
     fn links(&self, cfg: &Config, album_url: &str) -> Result<Vec<(String, ImmichClient)>, String> {
         let link = ShareLink::parse(album_url).map_err(|e| e.to_string())?;
         let last_good = self.last_good_server.lock().unwrap().clone();
+        // Account albums use the account's key on every address.
+        let key = cfg.api_key_for(&link);
         schedule::link_order(&link.server, &cfg.backup_servers(), last_good.as_deref(), cfg.backup_only())
             .into_iter()
             .map(|server| {
-                let client = ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?;
+                let client =
+                    ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?.with_api_key(key.clone());
                 Ok((server, client))
             })
             .collect()

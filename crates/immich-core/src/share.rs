@@ -3,6 +3,9 @@
 //! Immich produces two styles of public link:
 //!   https://photos.example.com/share/<KEY>   -> API auth via `?key=<KEY>`
 //!   https://photos.example.com/s/<SLUG>      -> API auth via `?slug=<SLUG>` (custom URL)
+//!
+//! Albums chosen after signing in are stored as the album's own web address,
+//!   https://photos.example.com/albums/<ID>   -> API auth via the account's API key
 
 use crate::Error;
 use url::Url;
@@ -11,6 +14,8 @@ use url::Url;
 pub enum ShareAuth {
     Key(String),
     Slug(String),
+    /// An album of a signed-in account (needs that account's API key).
+    Album(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +50,7 @@ impl ShareLink {
         let auth = match segs.as_slice() {
             ["share", key, ..] => ShareAuth::Key((*key).to_string()),
             ["s", slug, ..] => ShareAuth::Slug((*slug).to_string()),
+            ["albums", id, ..] => ShareAuth::Album((*id).to_string()),
             _ => {
                 return Err(Error::InvalidShareLink(
                     "expected a link like https://your-server/share/XXXX".into(),
@@ -61,12 +67,24 @@ impl ShareLink {
         ShareLink { server: server.trim_end_matches('/').to_string(), auth: self.auth.clone() }
     }
 
-    /// Query parameter used to authenticate API calls with this link.
-    pub fn auth_param(&self) -> (&'static str, &str) {
+    /// Query parameter used to authenticate API calls with this link
+    /// (none for account albums, which use an API key header instead).
+    pub fn auth_param(&self) -> Option<(&'static str, &str)> {
         match &self.auth {
-            ShareAuth::Key(k) => ("key", k.as_str()),
-            ShareAuth::Slug(s) => ("slug", s.as_str()),
+            ShareAuth::Key(k) => Some(("key", k.as_str())),
+            ShareAuth::Slug(s) => Some(("slug", s.as_str())),
+            ShareAuth::Album(_) => None,
         }
+    }
+
+    /// An album of a signed-in account (rather than a share link).
+    pub fn is_account_album(&self) -> bool {
+        matches!(self.auth, ShareAuth::Album(_))
+    }
+
+    /// The web address of an account album, as stored in the album list.
+    pub fn account_album_url(server: &str, album_id: &str) -> String {
+        format!("{}/albums/{album_id}", server.trim_end_matches('/'))
     }
 }
 
@@ -134,6 +152,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_account_album_links() {
+        let l = ShareLink::parse("https://photos.example.com/albums/0b5c-11/").unwrap();
+        assert_eq!(l.auth, ShareAuth::Album("0b5c-11".into()));
+        assert!(l.is_account_album());
+        assert_eq!(l.auth_param(), None);
+        assert_eq!(ShareLink::account_album_url("https://photos.example.com/", "0b5c-11"), "https://photos.example.com/albums/0b5c-11");
+    }
+
+    #[test]
     fn server_addresses() {
         assert_eq!(parse_server("192.168.1.135").unwrap(), "http://192.168.1.135");
         assert_eq!(parse_server("nas.local:2283").unwrap(), "http://nas.local:2283");
@@ -156,7 +183,7 @@ mod tests {
         let l = ShareLink::parse("https://photos.example.com/share/AbC-123_xyz").unwrap();
         assert_eq!(l.server, "https://photos.example.com");
         assert_eq!(l.auth, ShareAuth::Key("AbC-123_xyz".into()));
-        assert_eq!(l.auth_param(), ("key", "AbC-123_xyz"));
+        assert_eq!(l.auth_param(), Some(("key", "AbC-123_xyz")));
     }
 
     #[test]
@@ -184,7 +211,7 @@ mod tests {
 
     #[test]
     fn rejects_non_share_links() {
-        assert!(ShareLink::parse("https://photos.example.com/albums/123").is_err());
+        assert!(ShareLink::parse("https://photos.example.com/photos/123").is_err());
         assert!(ShareLink::parse("photos.example.com/share/abc").is_err());
         assert!(ShareLink::parse("ftp://x/share/abc").is_err());
     }

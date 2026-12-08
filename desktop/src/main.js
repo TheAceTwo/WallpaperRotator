@@ -163,6 +163,14 @@ async function init() {
   updateDependents();
   showStatus(await invoke("get_status"));
   listen("status", (e) => showStatus(e.payload));
+  showAccount();
+  listen("signed-in", async () => {
+    config = await invoke("get_config");
+    showAccount();
+    setSignInMsg("");
+    loadChoices();
+  });
+  listen("sign-in-failed", (e) => setSignInMsg(`Sign-in didn't work: ${e.payload}`, "err"));
 
   $("version").textContent = `Version ${await invoke("app_version")}`;
   listen("update-available", (e) => showUpdate(e.payload));
@@ -351,7 +359,7 @@ function renderAlbums(mode, selected) {
     if (a.name?.trim()) {
       const url = document.createElement("div");
       url.className = "album-url";
-      url.textContent = a.url;
+      url.textContent = isAccountAlbum(a.url) ? "From your Immich account" : a.url;
       text.append(url);
     }
     const remove = document.createElement("button");
@@ -436,6 +444,103 @@ $("testBackup").addEventListener("click", async () => {
     setMsg($("testBackupResult"), String(e), "err");
   } finally {
     btn.disabled = false;
+  }
+});
+
+// ---- Signing in to Immich and picking albums from the account ----
+const isAccountAlbum = (url) => /^https?:\/\/[^/]+\/albums\//.test(url);
+
+function setSignInMsg(text, kind = "") {
+  setMsg($("signInResult"), text, kind);
+  $("signInResult").hidden = !text;
+}
+
+function showAccount() {
+  const account = config.accounts?.[0];
+  $("signedOut").hidden = !!account;
+  $("signedIn").hidden = !account;
+  if (account) {
+    $("accountEmail").textContent = account.email || account.server;
+  } else if (!$("signInServer").value) {
+    // Suggest the server the albums already come from.
+    const first = albums.find((a) => !isAccountAlbum(a.url));
+    if (first) $("signInServer").value = new URL(first.url).origin;
+    $("albumChoices").hidden = true;
+  }
+}
+
+$("signIn").addEventListener("click", async () => {
+  const server = $("signInServer").value.trim();
+  if (!server) return setSignInMsg("Type your Immich address first, e.g. https://photos.example.com", "err");
+  $("signIn").disabled = true;
+  setSignInMsg("Opening your browser…");
+  try {
+    await invoke("sign_in", { server });
+    setSignInMsg("Finish signing in in your browser. If it asks, allow it to open Cody’s Wallpapers.");
+  } catch (e) {
+    setSignInMsg(String(e), "err");
+  } finally {
+    $("signIn").disabled = false;
+  }
+});
+
+async function loadChoices() {
+  const list = $("albumChoices");
+  list.hidden = false;
+  list.replaceChildren(Object.assign(document.createElement("li"), { className: "muted", textContent: "Loading your albums…" }));
+  let choices;
+  try {
+    choices = await invoke("account_albums");
+  } catch (e) {
+    list.hidden = true;
+    return setSignInMsg(String(e), "err");
+  }
+  list.replaceChildren();
+  if (!choices.length) {
+    list.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "No albums in this account yet." }));
+  }
+  for (const c of choices) {
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = albums.some((a) => a.url === c.url);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!albums.some((a) => a.url === c.url)) albums.push({ name: c.name, url: c.url });
+      } else {
+        albums = albums.filter((a) => a.url !== c.url);
+      }
+      renderAlbums(currentMode(), $("selectedAlbum").value);
+      saveSoon(0);
+    });
+    const text = document.createElement("span");
+    text.textContent = `${c.name} `;
+    const detail = document.createElement("span");
+    detail.className = "muted";
+    detail.textContent = `${c.photoCount} items${c.owner != null ? ` · shared by ${c.owner || "someone"}` : ""}`;
+    text.append(detail);
+    label.append(box, text);
+    li.append(label);
+    list.append(li);
+  }
+}
+$("chooseAlbums").addEventListener("click", () => {
+  if ($("albumChoices").hidden) loadChoices();
+  else $("albumChoices").hidden = true;
+});
+
+$("signOut").addEventListener("click", async () => {
+  try {
+    await invoke("sign_out");
+    config = await invoke("get_config");
+    albums = (config.albums ?? []).map((a) => ({ ...a }));
+    renderAlbums(currentMode(), $("selectedAlbum").value);
+    showAccount();
+    setSignInMsg("Signed out. To remove the app's access completely, delete its key in Immich: Account settings → API keys.");
+  } catch (e) {
+    setSignInMsg(String(e), "err");
   }
 });
 

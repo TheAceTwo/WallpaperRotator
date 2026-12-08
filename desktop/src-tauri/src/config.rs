@@ -14,8 +14,22 @@ use tauri::{AppHandle, Manager};
 pub struct Album {
     /// Shown in the list (filled in from Immich when the album is added).
     pub name: String,
-    /// Public share link, e.g. https://photos.example.com/s/family
+    /// Public share link, e.g. https://photos.example.com/s/family, or for
+    /// an album picked after signing in, https://photos.example.com/albums/<id>
     pub url: String,
+}
+
+/// A signed-in Immich account (only the app's own read-only API key is
+/// kept; the sign-in session itself is ended).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Account {
+    /// e.g. https://photos.example.com (as typed when signing in)
+    pub server: String,
+    pub email: String,
+    pub user_id: String,
+    /// Never sent to the settings page (see `Config::for_ui`).
+    pub api_key: String,
 }
 
 /// Shuffle photos from every album, or show just one.
@@ -44,6 +58,8 @@ pub struct Config {
     pub backup_domain: String,
     /// Use only the backup address (to check it works).
     pub always_use_backup: bool,
+    /// Signed-in Immich accounts (for albums picked from a list).
+    pub accounts: Vec<Account>,
     /// Before 0.1.9: a single album link and a whole backup link. Read once
     /// and moved into `albums` / `backup_domain` (see `migrate`).
     #[serde(skip_serializing)]
@@ -102,6 +118,7 @@ impl Default for Config {
             use_backup_domain: false,
             backup_domain: String::new(),
             always_use_backup: false,
+            accounts: Vec::new(),
             share_url: String::new(),
             use_backup_link: false,
             backup_share_url: String::new(),
@@ -174,6 +191,23 @@ impl Config {
             return vec![];
         }
         immich_core::server_candidates(d).unwrap_or_else(|_| vec![d.to_string()])
+    }
+
+    /// The API key for an album link's server, if it's an account album.
+    pub fn api_key_for(&self, link: &immich_core::ShareLink) -> Option<String> {
+        if !link.is_account_album() {
+            return None;
+        }
+        self.accounts.iter().find(|a| a.server.trim_end_matches('/') == link.server).map(|a| a.api_key.clone())
+    }
+
+    /// What the settings page gets: everything but the API keys.
+    pub fn for_ui(&self) -> Config {
+        let mut c = self.clone();
+        for a in &mut c.accounts {
+            a.api_key.clear();
+        }
+        c
     }
 
     /// Settings now save as soon as they're changed, so only changes that

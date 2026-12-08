@@ -1,6 +1,7 @@
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod config;
 mod diag;
 mod effects;
@@ -46,7 +47,7 @@ fn platform() -> Platform {
 
 #[tauri::command]
 fn get_config(app: AppHandle) -> Config {
-    engine(&app).config()
+    engine(&app).config().for_ui()
 }
 
 /// Save settings. Returns whether a new photo is being put up because of
@@ -55,6 +56,8 @@ fn get_config(app: AppHandle) -> Config {
 fn save_config(app: AppHandle, config: Config) -> Result<bool, String> {
     let mut config = config;
     config.migrate();
+    // Accounts (and their keys) are managed by sign-in / sign-out only.
+    config.accounts = engine(&app).config().accounts;
     for a in &mut config.albums {
         a.url = a.url.trim().to_string();
         if !a.url.is_empty() {
@@ -112,7 +115,7 @@ struct AlbumInfo {
 /// Check an album link (on its own address, then the backup address if
 /// given): its name and how many photos it has.
 #[tauri::command]
-async fn inspect_album(url: String, backup_domain: Option<String>) -> Result<AlbumInfo, String> {
+async fn inspect_album(app: AppHandle, url: String, backup_domain: Option<String>) -> Result<AlbumInfo, String> {
     let link = ShareLink::parse(&url).map_err(|e| e.to_string())?;
     let mut servers = vec![link.server.clone()];
     if let Some(b) = backup_domain.filter(|b| !b.trim().is_empty()) {
@@ -120,7 +123,9 @@ async fn inspect_album(url: String, backup_domain: Option<String>) -> Result<Alb
     }
     let mut errors = Vec::new();
     for server in servers {
-        let client = ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?;
+        let client = ImmichClient::new(link.with_server(&server))
+            .map_err(|e| e.to_string())?
+            .with_api_key(engine(&app).config().api_key_for(&link));
         match client.list_assets().await {
             Ok(assets) => {
                 let name = client.album_name().await.ok().flatten();
@@ -143,11 +148,13 @@ struct BackupTest {
 /// Check that an album is reachable through the backup address, trying
 /// Immich's port 2283 too when no port was typed.
 #[tauri::command]
-async fn test_backup_domain(domain: String, album_url: String) -> Result<BackupTest, String> {
+async fn test_backup_domain(app: AppHandle, domain: String, album_url: String) -> Result<BackupTest, String> {
     let link = ShareLink::parse(&album_url).map_err(|e| e.to_string())?;
     let mut errors = Vec::new();
     for server in immich_core::server_candidates(&domain).map_err(|e| e.to_string())? {
-        let client = ImmichClient::new(link.with_server(&server)).map_err(|e| e.to_string())?;
+        let client = ImmichClient::new(link.with_server(&server))
+            .map_err(|e| e.to_string())?
+            .with_api_key(engine(&app).config().api_key_for(&link));
         match client.list_assets().await {
             Ok(assets) => {
                 return Ok(BackupTest { server, photo_count: assets.iter().filter(|a| a.is_image).count() });
@@ -446,9 +453,15 @@ fn main() {
     tauri::Builder::default()
         // A second launch just opens the existing instance's settings.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_settings(app)))
+        // Signing in comes back through the app.immich:// link (like Immich's phone app).
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .invoke_handler(tauri::generate_handler![
+            account::sign_in,
+            account::account_albums,
+            account::sign_out,
             platform,
             get_config,
             save_config,
@@ -481,6 +494,20 @@ fn main() {
             app.manage(Engine::new(&handle));
             app.manage(updater::Pending::default());
             app.manage(FlyoutState::default());
+            app.manage(account::PendingSignIn::default());
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // Installed copies are registered by the installer; this
+                // covers anything else (and repairs a missing entry).
+                #[cfg(windows)]
+                let _ = app.deep_link().register_all();
+                let links = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        account::handle_link(&links, url.as_str());
+                    }
+                });
+            }
             setup_tray(&handle)?;
 
             // First run (no link yet) or a manual launch: show settings.
