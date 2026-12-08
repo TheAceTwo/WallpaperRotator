@@ -1,4 +1,4 @@
-import { activeAlbumUrls, parseShareLink, serverCandidates } from "./immich.js";
+import { accountAlbumUrl, activeAlbumUrls, browserUser, createApiKey, listAccountAlbums, parseServer, parseShareLink, serverCandidates } from "./immich.js";
 import { DEFAULTS, getSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +48,8 @@ async function init() {
   $("useBackupDomain").checked = s.useBackupDomain;
   $("alwaysUseBackup").checked = !!s.alwaysUseBackup;
   renderAlbums(s.albumMode, s.selectedAlbum);
+  ({ account = null } = await chrome.storage.local.get("account"));
+  showAccount();
   showBackupRow();
   const interval = $("interval");
   if (![...interval.options].some((o) => Number(o.value) === s.intervalMinutes)) {
@@ -85,7 +87,7 @@ function renderAlbums(mode, selected) {
     if (a.name?.trim()) {
       const url = document.createElement("div");
       url.className = "album-url";
-      url.textContent = a.url;
+      url.textContent = /^https?:\/\/[^/]+\/albums\//.test(a.url) ? "From your Immich account" : a.url;
       text.append(url);
     }
     const remove = document.createElement("button");
@@ -168,6 +170,150 @@ $("testBackup").addEventListener("click", () => {
       saveNow();
     })
     .catch((e) => msg($("testBackupResult"), e.message, "err"));
+});
+
+// ---- Signing in to Immich and picking albums from the account ----
+// The sign-in happens in a normal tab (so Google sign-in works); the
+// extension then uses that sign-in once to make itself a read-only API key.
+let account = null;
+const isAccountAlbum = (url) => /^https?:\/\/[^/]+\/albums\//.test(url);
+const signInMsg = (text, kind = "") => {
+  msg($("signInResult"), text, kind);
+  $("signInResult").hidden = !text;
+};
+
+function showAccount() {
+  $("signedOut").hidden = !!account;
+  $("signedIn").hidden = !account;
+  if (account) {
+    $("accountEmail").textContent = account.email || account.server;
+  } else {
+    $("albumChoices").hidden = true;
+    const first = albums.find((a) => !isAccountAlbum(a.url));
+    if (first && !$("signInServer").value) $("signInServer").value = new URL(first.url).origin;
+  }
+}
+
+/** The typed server, with Chrome's permission to reach it (asked in the click). */
+function serverWithAccess() {
+  const server = parseServer($("signInServer").value);
+  const access = chrome.permissions.request({ origins: [`${server}/*`] }).then((ok) => {
+    if (!ok) throw new Error("Chrome needs permission to reach your photo server.");
+  });
+  return [server, access];
+}
+
+async function finishSignIn(server, apiKey, user) {
+  account = { server, apiKey, email: user?.email ?? "", userId: user?.id ?? "" };
+  await chrome.storage.local.set({ account });
+  showAccount();
+  signInMsg("");
+  await loadChoices();
+}
+
+$("signIn").addEventListener("click", () => {
+  let server, access;
+  try {
+    [server, access] = serverWithAccess(); // must start before any await
+  } catch (e) {
+    return signInMsg(e.message, "err");
+  }
+  $("signIn").disabled = true;
+  (async () => {
+    await access;
+    let user = await browserUser(server);
+    if (!user) {
+      // Sign in to Immich in a tab; carry on as soon as it's done.
+      const tab = await chrome.tabs.create({ url: `${server}/auth/login` });
+      signInMsg("Sign in to Immich in the new tab. This page carries on by itself once you're in.");
+      const until = Date.now() + 5 * 60_000;
+      while (!user && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 2000));
+        user = await browserUser(server).catch(() => null);
+      }
+      if (!user) throw new Error("Didn't see a sign-in within 5 minutes. Try again.");
+      chrome.tabs.remove(tab.id).catch(() => {});
+    }
+    signInMsg("Signed in. Setting up…");
+    const key = await createApiKey(server, "Cody’s Wallpapers on Chromebook");
+    await finishSignIn(server, key, user);
+  })()
+    .catch((e) => signInMsg(`Sign-in didn't work: ${e.message}`, "err"))
+    .finally(() => ($("signIn").disabled = false));
+});
+
+$("showKeyRow").addEventListener("click", () => ($("keyRow").hidden = !$("keyRow").hidden));
+$("useKey").addEventListener("click", () => {
+  let server, access;
+  try {
+    [server, access] = serverWithAccess();
+  } catch (e) {
+    return signInMsg(e.message, "err");
+  }
+  const key = $("apiKeyInput").value.trim();
+  if (!key) return signInMsg("Paste an API key from Immich: Account settings → API keys.", "err");
+  access
+    .then(() => listAccountAlbums(server, key, ""))
+    .then(() => finishSignIn(server, key, null))
+    .then(() => ($("apiKeyInput").value = ""))
+    .catch((e) => signInMsg(`That key didn't work: ${e.message}`, "err"));
+});
+
+async function loadChoices() {
+  const list = $("albumChoices");
+  list.hidden = false;
+  list.replaceChildren(Object.assign(document.createElement("li"), { className: "muted", textContent: "Loading your albums…" }));
+  let choices;
+  try {
+    choices = await listAccountAlbums(account.server, account.apiKey, account.userId);
+  } catch (e) {
+    list.hidden = true;
+    return signInMsg(e.status ? "The extension's access to your Immich account was removed. Sign out and sign in again." : e.message, "err");
+  }
+  list.replaceChildren();
+  if (!choices.length) list.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "No albums in this account yet." }));
+  for (const c of choices) {
+    const url = accountAlbumUrl(account.server, c.id);
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = albums.some((a) => a.url === url);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!albums.some((a) => a.url === url)) albums.push({ name: c.name, url });
+      } else {
+        albums = albums.filter((a) => a.url !== url);
+      }
+      renderAlbums(currentMode(), $("selectedAlbum").value);
+      saveNow();
+    });
+    const text = document.createElement("span");
+    text.textContent = `${c.name} `;
+    const detail = document.createElement("span");
+    detail.className = "muted";
+    detail.textContent = `${c.photoCount} items${c.owner != null ? ` · shared by ${c.owner || "someone"}` : ""}`;
+    text.append(detail);
+    label.append(box, text);
+    li.append(label);
+    list.append(li);
+  }
+}
+$("chooseAlbums").addEventListener("click", () => {
+  if ($("albumChoices").hidden) loadChoices();
+  else $("albumChoices").hidden = true;
+});
+
+$("signOut").addEventListener("click", async () => {
+  const server = account?.server;
+  account = null;
+  await chrome.storage.local.remove("account");
+  albums = albums.filter((a) => !(isAccountAlbum(a.url) && new URL(a.url).origin === server));
+  renderAlbums(currentMode(), $("selectedAlbum").value);
+  saveNow();
+  showAccount();
+  signInMsg("Signed out. To remove the extension's access completely, delete its key in Immich: Account settings → API keys.");
 });
 
 // Settings save as soon as they change (no Save button).

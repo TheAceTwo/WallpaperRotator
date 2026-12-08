@@ -24,8 +24,16 @@ async function schedule() {
  * on) the backup address — same /s/... path, different server. Whichever
  * server worked last is tried first.
  */
-async function withLinks(s, albumUrl, fn) {
+/** An album link, with the signed-in account's key for account albums. */
+async function albumLink(albumUrl) {
   const link = parseShareLink(albumUrl);
+  if (!link.albumId) return link;
+  const { account } = await chrome.storage.local.get("account");
+  return { ...link, apiKey: account?.server === link.server ? account.apiKey : undefined };
+}
+
+async function withLinks(s, albumUrl, fn) {
+  const link = await albumLink(albumUrl);
   const { lastGoodServer } = await chrome.storage.local.get("lastGoodServer");
   const backups = s.useBackupDomain && s.backupDomain ? serverCandidates(s.backupDomain) : [];
   const servers = linkOrder(link.server, backups, lastGoodServer, !!s.alwaysUseBackup);
@@ -170,7 +178,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === "inspect") {
     // Check an album link (own server, then the backup address): name + photos.
     (async () => {
-      const link = parseShareLink(msg.url);
+      const link = await albumLink(msg.url);
       const servers = [link.server];
       if (msg.backupDomain) servers.push(...serverCandidates(msg.backupDomain));
       return tryLinks(servers, link.server, async (c) => {
@@ -186,7 +194,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === "testBackup") {
     (async () => {
       // Try as typed, then with Immich's port 2283; report the one that worked.
-      const link = parseShareLink(msg.url);
+      const link = await albumLink(msg.url);
       const errors = [];
       for (const server of serverCandidates(msg.domain)) {
         try {

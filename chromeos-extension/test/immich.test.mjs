@@ -1,7 +1,7 @@
 // Run: node --test chromeos-extension/test/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ImmichClient, UnauthorizedError, activeAlbumUrls, linkOrder, parseServer, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "../immich.js";
+import { ImmichClient, UnauthorizedError, accountAlbumUrl, listAccountAlbums, activeAlbumUrls, linkOrder, parseServer, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "../immich.js";
 
 /** Fake fetch routing on pathname (+ optional query predicate). */
 function fakeFetch(routes) {
@@ -27,7 +27,10 @@ test("parses share links", () => {
     authParam: "slug",
     authValue: "fam",
   });
-  assert.throws(() => parseShareLink("https://p.example.com/albums/1"));
+  assert.deepEqual(parseShareLink("https://p.example.com/albums/1"), {
+    server: "https://p.example.com", authParam: null, authValue: null, albumId: "1",
+  });
+  assert.throws(() => parseShareLink("https://p.example.com/photos/1"));
 });
 
 test("lists via album endpoint", async () => {
@@ -136,4 +139,31 @@ test("activeAlbumUrls follows the album mode", () => {
   assert.deepEqual(activeAlbumUrls({ albums, albumMode: "one", selectedAlbum: "https://x/s/b" }), ["https://x/s/b"]);
   assert.deepEqual(activeAlbumUrls({ albums, albumMode: "one", selectedAlbum: "gone" }), ["https://x/s/a"]);
   assert.deepEqual(activeAlbumUrls({ albums: [] }), []);
+});
+
+test("account albums use the API key and list own + shared once", async () => {
+  const seen = [];
+  const fetchImpl = async (url, opts) => {
+    const u = new URL(url);
+    seen.push([u.pathname + u.search, opts.headers["x-api-key"]]);
+    if (u.pathname === "/api/albums/a1") {
+      return Response.json({ id: "a1", albumName: "Trips", assets: [{ id: "p", type: "IMAGE", originalMimeType: "image/jpeg" }] });
+    }
+    const own = { id: "a1", albumName: "Trips", assetCount: 5, ownerId: "u1" };
+    const theirs = { id: "a2", albumName: "family", assetCount: 9, ownerId: "u2", owner: { name: "Mom" } };
+    return Response.json(u.search ? [own, theirs] : [own]);
+  };
+  const link = { ...parseShareLink(accountAlbumUrl("https://p.example.com/", "a1")), apiKey: "K" };
+  const c = new ImmichClient(link, fetchImpl);
+  assert.equal((await c.listAssets()).length, 1);
+  assert.equal(await c.albumName(), "Trips");
+  const albums = await listAccountAlbums("https://p.example.com", "K", "u1", fetchImpl);
+  assert.deepEqual(albums.map((a) => [a.name, a.owner]), [["family", "Mom"], ["Trips", null]]);
+  assert.ok(seen.every(([, key]) => key === "K"), "API key sent on every call");
+});
+
+test("a removed key asks to sign in again", async () => {
+  const link = { ...parseShareLink("https://p.example.com/albums/a1"), apiKey: "old" };
+  const c = new ImmichClient(link, async () => new Response("", { status: 401 }));
+  await assert.rejects(c.listAssets(), /Sign in again/);
 });

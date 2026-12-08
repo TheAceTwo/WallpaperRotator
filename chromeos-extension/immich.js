@@ -2,7 +2,11 @@
 // Mirrors crates/immich-core (Rust). Pure JS: no chrome.* APIs, so it can be
 // unit-tested in Node (see test/immich.test.mjs).
 
-/** Parse https://host/share/<key> or https://host/s/<slug>. */
+/**
+ * Parse https://host/share/<key> or https://host/s/<slug>, or an album picked
+ * after signing in, https://host/albums/<id> (used with the account's API key,
+ * set as `link.apiKey`).
+ */
 export function parseShareLink(input) {
   let url;
   try {
@@ -17,6 +21,7 @@ export function parseShareLink(input) {
   let auth;
   if (segs[0] === "share" && segs[1]) auth = ["key", segs[1]];
   else if (segs[0] === "s" && segs[1]) auth = ["slug", segs[1]];
+  else if (segs[0] === "albums" && segs[1]) return { server: url.origin, authParam: null, authValue: null, albumId: segs[1] };
   else throw new Error("Expected a link like https://your-server/share/XXXX");
   return { server: url.origin, authParam: auth[0], authValue: auth[1] };
 }
@@ -108,8 +113,8 @@ export function parseAssetList(v) {
 }
 
 export class UnauthorizedError extends Error {
-  constructor() {
-    super("The share link was rejected (expired, revoked, or password-protected).");
+  constructor(message = "The share link was rejected (expired, revoked, or password-protected).") {
+    super(message);
   }
 }
 
@@ -121,13 +126,17 @@ export class ImmichClient {
 
   url(path, query = {}) {
     const u = new URL(this.link.server + path);
-    u.searchParams.set(this.link.authParam, this.link.authValue);
+    if (this.link.authParam) u.searchParams.set(this.link.authParam, this.link.authValue);
     for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
     return u.toString();
   }
 
   async get(path, query) {
-    const res = await this.fetch(this.url(path, query), { credentials: "omit" });
+    const headers = this.link.apiKey ? { "x-api-key": this.link.apiKey } : {};
+    const res = await this.fetch(this.url(path, query), { credentials: "omit", headers });
+    if ((res.status === 401 || res.status === 403) && this.link.albumId) {
+      throw new UnauthorizedError("The Immich sign-in for this album no longer works. Sign in again.");
+    }
     if (res.status === 401 || res.status === 403) throw new UnauthorizedError();
     if (!res.ok) {
       const err = new Error(`Server returned HTTP ${res.status} for ${path}`);
@@ -143,6 +152,7 @@ export class ImmichClient {
 
   /** The shared album's name, if the link is for an album. */
   async albumName() {
+    if (this.link.albumId) return (await this.json(`/api/albums/${this.link.albumId}`, { withoutAssets: "true" }))?.albumName ?? null;
     const me = await this.json("/api/shared-links/me");
     const name = me?.album?.albumName;
     return typeof name === "string" && name.trim() ? name : null;
@@ -150,14 +160,18 @@ export class ImmichClient {
 
   /** Same fallback chain as the Rust client. */
   async listAssets() {
+    if (this.link.albumId) return this.albumAssets(this.link.albumId);
     const me = await this.json("/api/shared-links/me");
     const direct = parseAssetList(me.assets);
     if (direct.length) return direct;
     if (!me.album) throw new Error("The share link has no album.");
     const embedded = parseAssetList(me.album.assets);
     if (embedded.length) return embedded;
-    const albumId = me.album.id;
+    return this.albumAssets(me.album.id);
+  }
 
+  /** From /api/albums/{id}, or (newer servers leave assets out) the timeline. */
+  async albumAssets(albumId) {
     try {
       const full = await this.json(`/api/albums/${albumId}`);
       const list = parseAssetList(full.assets);
@@ -278,3 +292,66 @@ export function pick(assets, orientation, history, random = Math.random) {
   while (history.length > MAX_HISTORY) history.shift();
   return chosen;
 }
+
+// ---- Signed-in accounts (albums picked from a list) ----
+
+/** What the extension's API key may do: read albums and download photos. */
+export const KEY_PERMISSIONS = ["album.read", "asset.read", "asset.view", "asset.download", "timeline.read"];
+
+async function accountJson(res, what) {
+  if (res.status === 401 || res.status === 403) {
+    const e = new UnauthorizedError(`${what}: not signed in`);
+    e.status = res.status;
+    throw e;
+  }
+  if (!res.ok) throw new Error(`${what}: server returned HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Who's signed in to Immich in this browser (the web app's own sign-in
+ * cookie), or null if nobody is.
+ */
+export async function browserUser(server, fetchImpl = globalThis.fetch.bind(globalThis)) {
+  const res = await fetchImpl(`${server}/api/users/me`, { credentials: "include" });
+  if (res.status === 401 || res.status === 403) return null;
+  return accountJson(res, "Checking the sign-in");
+}
+
+/** Make a read-only API key with the browser's Immich sign-in. */
+export async function createApiKey(server, name, fetchImpl = globalThis.fetch.bind(globalThis)) {
+  const res = await fetchImpl(`${server}/api/api-keys`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, permissions: KEY_PERMISSIONS }),
+  });
+  const body = await accountJson(res, "Making the extension's key");
+  if (!body?.secret) throw new Error("The server didn't make a key.");
+  return body.secret;
+}
+
+/**
+ * Every album the account (`userId`, if known) owns or that's shared with it,
+ * sorted by name: [{id, name, photoCount, owner}] (owner set for others' albums).
+ */
+export async function listAccountAlbums(server, apiKey, userId, fetchImpl = globalThis.fetch.bind(globalThis)) {
+  const out = [];
+  // Older servers list shared-with-me albums only with shared=true.
+  for (const q of ["", "?shared=true"]) {
+    const res = await fetchImpl(`${server}/api/albums${q}`, { credentials: "omit", headers: { "x-api-key": apiKey } });
+    const list = await accountJson(res, "Listing albums");
+    for (const a of list || []) {
+      if (!a?.id || out.some((x) => x.id === a.id)) continue;
+      out.push({
+        id: a.id,
+        name: a.albumName || "Untitled",
+        photoCount: a.assetCount ?? 0,
+        owner: userId && a.ownerId && a.ownerId !== userId ? a.owner?.name ?? "" : null,
+      });
+    }
+  }
+  return out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+export const accountAlbumUrl = (server, id) => `${server.replace(/\/+$/, "")}/albums/${id}`;

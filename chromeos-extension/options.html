@@ -23,6 +23,25 @@
     <section class="card">
       <label for="newAlbumUrl">Immich albums</label>
       <ul id="albumList" class="albums"></ul>
+
+      <div id="signedOut">
+        <div class="row">
+          <input id="signInServer" type="url" placeholder="Your Immich address: https://…" autocomplete="off" spellcheck="false" />
+          <button id="signIn" type="button" class="secondary">Sign in</button>
+        </div>
+        <p class="hint">Sign in to Immich (with Google or however your server signs in) to pick from your albums and albums shared with you. <button id="showKeyRow" type="button" class="link">Use an API key instead</button></p>
+        <div id="keyRow" class="row" hidden>
+          <input id="apiKeyInput" type="password" placeholder="Paste an Immich API key" autocomplete="off" />
+          <button id="useKey" type="button" class="secondary">Use key</button>
+        </div>
+      </div>
+      <div id="signedIn" hidden>
+        <p class="hint">Signed in as <b id="accountEmail"></b> · <button id="chooseAlbums" type="button" class="link">Choose albums</button> · <button id="signOut" type="button" class="link">Sign out</button></p>
+        <ul id="albumChoices" class="choices" hidden></ul>
+      </div>
+      <p id="signInResult" class="hint" hidden></p>
+
+      <label for="newAlbumUrl" class="sub-label">Or add a share link</label>
       <div class="row">
         <input id="newAlbumUrl" type="url" placeholder="Paste an album link: https://…/s/…" autocomplete="off" spellcheck="false" />
         <button id="addAlbum" type="button" class="secondary">Test &amp; add</button>
