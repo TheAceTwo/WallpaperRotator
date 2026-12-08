@@ -6,6 +6,7 @@ use crate::config::{self, Account, Album};
 use crate::engine::engine;
 use immich_core::{AccountAlbum, ShareLink, SignIn};
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -31,7 +32,9 @@ pub fn handle_link(app: &AppHandle, url: &str) {
     *app.state::<PendingSignIn>().0.lock().unwrap() = None;
     crate::show_settings(app);
     let (app, url) = (app.clone(), url.to_string());
+    FINISHING.fetch_add(1, Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
+        let _done = Finishing;
         match sign_in.finish(&url, &key_name()).await {
             Ok(a) => {
                 let account = Account { server: a.server, email: a.email, user_id: a.user_id, api_key: a.api_key };
@@ -49,6 +52,22 @@ pub fn handle_link(app: &AppHandle, url: &str) {
             }
         }
     });
+}
+
+/// Sign-ins being finished right now (Quit waits for them).
+static FINISHING: AtomicUsize = AtomicUsize::new(0);
+struct Finishing;
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        FINISHING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Wait until no sign-in is being finished.
+pub async fn wait_finished() {
+    while FINISHING.load(Ordering::SeqCst) > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// What the key is called in Immich's API keys list.

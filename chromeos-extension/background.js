@@ -1,5 +1,5 @@
 // Service worker: schedules and applies wallpapers on ChromeOS.
-import { ImmichClient, activeAlbumUrls, linkOrder, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "./immich.js";
+import { ImmichClient, activeAlbumUrls, browserUser, createApiKey, linkOrder, parseShareLink, pick, serverCandidates, tryLinks, withServer } from "./immich.js";
 import { getSettings, hasAlbums } from "./settings.js";
 import { prepareImage } from "./image.js";
 
@@ -167,7 +167,49 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if ([...links, "intervalMinutes", "paused"].some((k) => k in changes)) await schedule();
 });
 
+// ---- Sign in to Immich ----
+// Runs here rather than in the options page, so it carries on if that tab
+// is closed or left while the person signs in. Progress goes to
+// storage.local "signIn" ({ text, kind }); success to "account".
+let signingIn = false;
+async function signIn(server) {
+  if (signingIn) return;
+  signingIn = true;
+  const progress = (text, kind = "") => chrome.storage.local.set({ signIn: { text, kind } });
+  let tab = null;
+  try {
+    let user = await browserUser(server);
+    if (!user) {
+      // Sign in to Immich in a tab; carry on as soon as it's done.
+      tab = await chrome.tabs.create({ url: `${server}/auth/login` });
+      await progress("Sign in to Immich in the new tab. This carries on by itself once you're in, even if you close this page.");
+      const until = Date.now() + 5 * 60_000;
+      while (!user && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 2000));
+        user = await browserUser(server).catch(() => null);
+        // Touching storage also keeps this service worker awake meanwhile.
+        if (!user) await chrome.storage.local.get("signIn");
+      }
+      if (!user) throw new Error("Didn't see a sign-in within 5 minutes. Try again.");
+    }
+    await progress("Signed in. Setting up…");
+    const apiKey = await createApiKey(server, "Cody’s Wallpapers on Chromebook");
+    await chrome.storage.local.set({ account: { server, apiKey, email: user.email ?? "", userId: user.id ?? "" } });
+    await chrome.storage.local.remove("signIn");
+    if (tab) chrome.tabs.remove(tab.id).catch(() => {});
+  } catch (e) {
+    await progress(`Sign-in didn't work: ${e.message || e}`, "err");
+  } finally {
+    signingIn = false;
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === "signIn") {
+    signIn(msg.server);
+    reply({ ok: true });
+    return;
+  }
   if (msg?.type === "next" || msg?.type === "redim") {
     rotateNow({ redim: msg.type === "redim" }).then(
       () => reply({ ok: true }),

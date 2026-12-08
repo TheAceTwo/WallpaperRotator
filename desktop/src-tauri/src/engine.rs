@@ -219,6 +219,12 @@ impl Engine {
     /// Change the wallpaper now. Records the outcome in `status`.
     /// `hurry`: someone is waiting for it (pressed Next), so prepare the
     /// photo at normal priority instead of the gentle background priority.
+    /// Wait for a wallpaper change (and its lock screen update) under way.
+    pub async fn wait_idle(&self) {
+        drop(self.busy.lock().await);
+        drop(self.lock_screen_busy.lock().await);
+    }
+
     pub async fn rotate(&self, app: &AppHandle, hurry: bool) -> Result<(), String> {
         let result = {
             let _guard = self.busy.lock().await;

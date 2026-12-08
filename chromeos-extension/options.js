@@ -1,4 +1,4 @@
-import { accountAlbumUrl, activeAlbumUrls, browserUser, createApiKey, listAccountAlbums, parseServer, parseShareLink, serverCandidates } from "./immich.js";
+import { accountAlbumUrl, activeAlbumUrls, listAccountAlbums, parseServer, parseShareLink, serverCandidates } from "./immich.js";
 import { DEFAULTS, getSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -50,6 +50,7 @@ async function init() {
   renderAlbums(s.albumMode, s.selectedAlbum);
   ({ account = null } = await chrome.storage.local.get("account"));
   showAccount();
+  if (!account) showSignInProgress();
   showBackupRow();
   const interval = $("interval");
   if (![...interval.options].some((o) => Number(o.value) === s.intervalMinutes)) {
@@ -218,28 +219,32 @@ $("signIn").addEventListener("click", () => {
   } catch (e) {
     return signInMsg(e.message, "err");
   }
-  $("signIn").disabled = true;
-  (async () => {
-    await access;
-    let user = await browserUser(server);
-    if (!user) {
-      // Sign in to Immich in a tab; carry on as soon as it's done.
-      const tab = await chrome.tabs.create({ url: `${server}/auth/login` });
-      signInMsg("Sign in to Immich in the new tab. This page carries on by itself once you're in.");
-      const until = Date.now() + 5 * 60_000;
-      while (!user && Date.now() < until) {
-        await new Promise((r) => setTimeout(r, 2000));
-        user = await browserUser(server).catch(() => null);
-      }
-      if (!user) throw new Error("Didn't see a sign-in within 5 minutes. Try again.");
-      chrome.tabs.remove(tab.id).catch(() => {});
-    }
-    signInMsg("Signed in. Setting up…");
-    const key = await createApiKey(server, "Cody’s Wallpapers on Chromebook");
-    await finishSignIn(server, key, user);
-  })()
-    .catch((e) => signInMsg(`Sign-in didn't work: ${e.message}`, "err"))
-    .finally(() => ($("signIn").disabled = false));
+  // The background worker does the rest (see background.js signIn), so it
+  // still finishes if this page is closed or left meanwhile.
+  access
+    .then(() => chrome.storage.local.remove("signIn"))
+    .then(() => send({ type: "signIn", server }))
+    .catch((e) => signInMsg(`Sign-in didn't work: ${e.message}`, "err"));
+});
+
+// Sign-in progress and the result arrive through storage.
+async function showSignInProgress() {
+  const { signIn } = await chrome.storage.local.get("signIn");
+  if (signIn) signInMsg(signIn.text, signIn.kind);
+}
+chrome.storage.onChanged.addListener(async (c, area) => {
+  if (area !== "local") return;
+  if (c.signIn) {
+    if (c.signIn.newValue) signInMsg(c.signIn.newValue.text, c.signIn.newValue.kind);
+    $("signIn").disabled = !!c.signIn.newValue && c.signIn.newValue.kind !== "err";
+  }
+  if (c.account?.newValue && c.account.newValue.apiKey !== account?.apiKey) {
+    account = c.account.newValue;
+    $("signIn").disabled = false;
+    showAccount();
+    signInMsg("");
+    await loadChoices();
+  }
 });
 
 $("showKeyRow").addEventListener("click", () => ($("keyRow").hidden = !$("keyRow").hidden));

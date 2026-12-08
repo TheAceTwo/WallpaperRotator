@@ -372,7 +372,7 @@ function renderAlbums(mode, selected) {
       albums.splice(i, 1);
       renderAlbums(currentMode(), $("selectedAlbum").value);
       setMsg($("testResult"), "Album removed.");
-      saveSoon(0);
+      saveSoon();
     });
     li.append(text, remove);
     list.append(li);
@@ -411,7 +411,7 @@ $("addAlbum").addEventListener("click", async () => {
     $("newAlbumUrl").value = "";
     renderAlbums(currentMode(), $("selectedAlbum").value);
     setMsg($("testResult"), `Added${info.name ? ` “${info.name}”` : ""}: ${info.photoCount} photos. `, "ok");
-    saveSoon(0);
+    saveSoon();
   } catch (e) {
     setMsg($("testResult"), String(e), "err");
   } finally {
@@ -439,7 +439,7 @@ $("testBackup").addEventListener("click", async () => {
     // Keep the address that actually worked (e.g. with Immich's port 2283).
     $("backupDomain").value = r.server;
     setMsg($("testBackupResult"), `Connected through ${r.server}: ${r.photoCount} photos in “${albumTitle(albums[0])}”. Saved.`, "ok");
-    saveSoon(0);
+    saveSoon();
   } catch (e) {
     setMsg($("testBackupResult"), String(e), "err");
   } finally {
@@ -513,7 +513,7 @@ async function loadChoices() {
         albums = albums.filter((a) => a.url !== c.url);
       }
       renderAlbums(currentMode(), $("selectedAlbum").value);
-      saveSoon(0);
+      saveSoon();
     });
     const text = document.createElement("span");
     text.textContent = `${c.name} `;
@@ -544,21 +544,24 @@ $("signOut").addEventListener("click", async () => {
   }
 });
 
-// Settings save as soon as they change (no Save button). Saves run one
-// at a time, a moment after the last change, so quick clicks become one save.
-let saveTimer = null;
-let saving = Promise.resolve();
-function saveSoon(delay = 300) {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => (saving = saving.then(saveNow)), delay);
+// Settings save as soon as they change (no Save button). Each save is sent
+// straight away, not on a timer: a hidden window's timers barely run, so a
+// change made just before closing it would otherwise be lost. Saves run in
+// the order sent; only the latest one's result is shown.
+let saveSeq = 0;
+function saveSoon() {
+  saveNow();
 }
 async function saveNow() {
+  const seq = ++saveSeq;
+  const next = readForm();
   try {
-    const next = readForm();
     const newPhoto = await invoke("save_config", { config: next });
+    if (seq !== saveSeq) return;
     config = next;
     setMsg($("status"), newPhoto ? "Saved. Changing wallpaper…" : "Saved.", "ok");
   } catch (e) {
+    if (seq !== saveSeq) return;
     setMsg($("status"), String(e), "err");
     // A bad backup address: also say so next to the field.
     if (String(e).startsWith("Backup address")) setMsg($("testBackupResult"), String(e), "err");

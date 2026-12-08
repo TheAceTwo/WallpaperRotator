@@ -167,9 +167,13 @@ async fn test_backup_domain(app: AppHandle, domain: String, album_url: String) -
 
 #[tauri::command]
 async fn next_wallpaper(app: AppHandle) -> Result<Status, String> {
-    let eng = engine(&app);
-    eng.rotate(&app, true).await?;
-    Ok(eng.status())
+    // Runs as its own task, so it finishes even if the settings window
+    // closes (or its page stops listening) right after the click.
+    let task_app = app.clone();
+    tauri::async_runtime::spawn(async move { engine(&task_app).rotate(&task_app, true).await })
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(engine(&app).status())
 }
 
 #[tauri::command]
@@ -425,8 +429,20 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 });
             }
             "quit" => {
-                engine(app).leave_live();
-                app.exit(0)
+                // Let a wallpaper change or sign-in that's under way finish first.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                        engine(&app).wait_idle().await;
+                        account::wait_finished().await;
+                    })
+                    .await;
+                    let main = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        engine(&main).leave_live();
+                        main.exit(0)
+                    });
+                });
             }
             _ => {}
         })
