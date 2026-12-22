@@ -160,6 +160,10 @@ check a release before anyone gets it.
 3. GitHub Actions builds the Windows and macOS installers plus the ChromeOS
    zip into a **draft release**. Review it and click Publish.
 
+CI checks Windows and Linux builds on every push; the Mac app is only built
+(and checked) by Release. CI's Linux jobs can run on your own server: see
+[docs/self-hosted-runner.md](docs/self-hosted-runner.md).
+
 macOS builds are ad-hoc signed. To remove the "unverified developer" step,
 join the Apple Developer Program and add the `APPLE_*` secrets listed in
 `.github/workflows/release.yml`.

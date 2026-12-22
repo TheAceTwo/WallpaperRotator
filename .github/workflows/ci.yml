@@ -3,13 +3,39 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "ios-shortcut/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "ios-shortcut/**"
+      - "LICENSE"
+
+# A newer push replaces a build still running for the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Linux jobs run on our own server when the repository variable LINUX_RUNNER
+# is set to its runner label (see docs/self-hosted-runner.md), and on GitHub's
+# machines otherwise. Pull requests always use GitHub's machines, so code from
+# a stranger's pull request never runs on the server.
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ github.event_name != 'pull_request' && vars.LINUX_RUNNER || 'ubuntu-22.04' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Build tools (own server)
+        if: runner.environment == 'self-hosted'
+        run: |
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y build-essential pkg-config curl
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests (core + wallsetter)
@@ -21,7 +47,7 @@ jobs:
         run: node --test chromeos-extension/test/immich.test.mjs
 
   app-name:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Product name must not contain straight quotes
@@ -42,10 +68,11 @@ jobs:
         include:
           - { os: windows-latest, target: "" }
           - { os: windows-latest, target: aarch64-pc-windows-msvc } # Windows on ARM
-          - { os: macos-latest, target: "" }
-          - { os: ubuntu-22.04, target: "" }
+          # No Mac build here: Mac machines count 10x and are often unavailable.
+          # The Release workflow still builds (and so checks) the Mac app.
+          - { os: linux, target: "" }
     name: build-desktop (${{ matrix.os }}${{ matrix.target && format(', {0}', matrix.target) || '' }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os != 'linux' && matrix.os || (github.event_name != 'pull_request' && vars.LINUX_RUNNER || 'ubuntu-22.04') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -57,8 +84,9 @@ jobs:
       - name: Linux build deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Build desktop app
         shell: bash
         run: cargo build -p wallpaper-rotator ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
