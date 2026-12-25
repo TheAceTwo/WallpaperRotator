@@ -385,7 +385,22 @@ function renderAlbums(mode, selected) {
   if (radio) radio.checked = true;
   $("albumModeRow").hidden = albums.length < 2;
   picker.disabled = currentMode() !== "one";
+  showOpenImmich();
 }
+
+// "Open Immich" needs a server: from the account, or else the first album.
+function showOpenImmich() {
+  $("openImmich").hidden = !config.accounts?.length && !albums.length;
+}
+$("openImmich").addEventListener("click", async () => {
+  $("nextTopResult").hidden = true;
+  try {
+    await invoke("open_immich");
+  } catch (e) {
+    setMsg($("nextTopResult"), String(e), "err");
+    $("nextTopResult").hidden = false;
+  }
+});
 
 function currentMode() {
   return document.querySelector('input[name="albumMode"]:checked')?.value ?? "all";
@@ -457,6 +472,7 @@ function setSignInMsg(text, kind = "") {
 
 function showAccount() {
   const account = config.accounts?.[0];
+  showOpenImmich();
   $("signedOut").hidden = !!account;
   $("signedIn").hidden = !account;
   if (account) {

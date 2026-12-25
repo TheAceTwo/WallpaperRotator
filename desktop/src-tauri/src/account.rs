@@ -25,6 +25,22 @@ pub async fn sign_in(app: AppHandle, server: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("couldn't open the browser: {e}"))
 }
 
+/// Open Immich's albums page in the browser: the signed-in account's server,
+/// or else the first album's, at the address the photos currently come from.
+#[tauri::command]
+pub fn open_immich(app: AppHandle) -> Result<(), String> {
+    let eng = engine(&app);
+    let cfg = eng.config();
+    let server = cfg
+        .accounts
+        .first()
+        .map(|a| a.server.clone())
+        .or_else(|| cfg.albums.iter().find_map(|a| ShareLink::parse(&a.url).ok()).map(|l| l.server))
+        .ok_or("Sign in to Immich or add an album first.")?;
+    let server = eng.best_server(&cfg, &server);
+    app.opener().open_url(format!("{server}/albums"), None::<&str>).map_err(|e| format!("couldn't open the browser: {e}"))
+}
+
 /// The browser came back (`app.immich:///oauth-callback?...`).
 pub fn handle_link(app: &AppHandle, url: &str) {
     let pending = app.state::<PendingSignIn>().0.lock().unwrap().clone();

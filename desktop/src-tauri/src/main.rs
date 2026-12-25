@@ -475,6 +475,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .invoke_handler(tauri::generate_handler![
+            account::open_immich,
             account::sign_in,
             account::account_albums,
             account::sign_out,

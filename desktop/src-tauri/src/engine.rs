@@ -123,6 +123,16 @@ impl Engine {
             .collect()
     }
 
+    /// The address to try first for `main`: itself, or the backup address if
+    /// that's what worked last (or is always used).
+    pub fn best_server(&self, cfg: &Config, main: &str) -> String {
+        let last_good = self.last_good_server.lock().unwrap().clone();
+        schedule::link_order(main, &cfg.backup_servers(), last_good.as_deref(), cfg.backup_only())
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| main.to_string())
+    }
+
     /// Combine per-address errors into one readable message.
     fn link_errors(cfg: &Config, errors: Vec<(String, String)>) -> String {
         let backups = cfg.backup_servers();

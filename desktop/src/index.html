@@ -27,6 +27,14 @@
       <button id="installUpdate" type="button">Install</button>
     </div>
 
+    <section class="top-next">
+      <div class="row">
+        <button id="openImmich" type="button" class="secondary" hidden>Open Immich</button>
+        <button id="nextTop" type="button">Next wallpaper</button>
+      </div>
+      <p id="nextTopResult" class="hint" hidden></p>
+    </section>
+
     <section class="card">
       <label for="newAlbumUrl">Immich albums</label>
       <ul id="albumList" class="albums"></ul>
@@ -65,11 +73,6 @@
         </div>
         <p id="testBackupResult" class="hint">Same Immich server at another address, like its home network IP. Used for every album when the main address can't be reached.</p>
       </div>
-    </section>
-
-    <section class="top-next">
-      <button id="nextTop" type="button">Next wallpaper</button>
-      <p id="nextTopResult" class="hint" hidden></p>
     </section>
 
     <section class="card">
