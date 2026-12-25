@@ -1,0 +1,17 @@
+# Runs CI's Linux jobs on your own server. Setup: docs/self-hosted-runner.md
+# The token is NOT in this file: add RUNNER_PAT in Portainer.
+services:
+  runner:
+    image: myoung34/github-runner:ubuntu-jammy
+    restart: always
+    environment:
+      RUNNER_SCOPE: repo
+      REPO_URL: https://github.com/TheAceTwo/WallpaperRotator
+      ACCESS_TOKEN: ${RUNNER_PAT:?Add RUNNER_PAT under Environment variables}
+      RUNNER_NAME_PREFIX: cody-server
+      LABELS: cody-server
+      # A fresh container for every job: nothing from one build leaks into the next.
+      EPHEMERAL: "true"
+      DISABLE_AUTO_UPDATE: "true"
+      # Remove the token from the environment before any job starts.
+      UNSET_CONFIG_VARS: "true"

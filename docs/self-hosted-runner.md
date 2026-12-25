@@ -27,26 +27,20 @@ Copy the token. Don't put it in the repository or paste it anywhere public.
 
 ## 2. Add the runner in Portainer
 
-**Stacks → Add stack**, name it `wallpaperrotator-runner`, paste this, then
-under **Environment variables** add `RUNNER_PAT` with the token from step 1:
+**Stacks → Add stack**, name it `wallpaperrotator-runner`, choose
+**Repository**, and fill in:
 
-```yaml
-services:
-  runner:
-    image: myoung34/github-runner:ubuntu-jammy
-    restart: always
-    environment:
-      RUNNER_SCOPE: repo
-      REPO_URL: https://github.com/TheAceTwo/WallpaperRotator
-      ACCESS_TOKEN: ${RUNNER_PAT}
-      RUNNER_NAME_PREFIX: cody-server
-      LABELS: cody-server
-      # A fresh container for every job: nothing from one build leaks into the next.
-      EPHEMERAL: "true"
-      DISABLE_AUTO_UPDATE: "true"
-      # Remove the token from the environment before any job starts.
-      UNSET_CONFIG_VARS: "true"
-```
+- **Repository URL:** `https://github.com/TheAceTwo/WallpaperRotator`
+- **Repository reference:** `refs/heads/main`
+- **Compose path:** `docs/runner-compose.yml`
+- **Authentication:** off (the repository is public)
+- **GitOps updates:** off. With it on, anyone who managed to push to `main`
+  could change what runs on your server without you seeing it.
+- **Environment variables:** `RUNNER_PAT` = the token from step 1. It stays in
+  Portainer and never goes in the repository.
+
+To pick up a later change to the file, read the change on GitHub first, then
+press **Pull and redeploy** on the stack.
 
 Deploy it. After a minute it shows up under the repository's **Settings →
 Actions → Runners** as *Idle*.
