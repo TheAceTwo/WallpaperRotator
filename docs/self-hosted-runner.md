@@ -19,8 +19,9 @@ GitHub → your picture → **Settings → Developer settings → Personal acces
 
 - **Repository access:** Only select repositories → `WallpaperRotator`
 - **Permissions → Repository → Administration:** Read and write
-  (this lets the runner register itself, and nothing else)
-- Pick an expiry date and remember to renew it.
+  (GitHub has no narrower permission for registering a runner. It also allows
+  changing this repository's settings and even deleting it, so guard the token.)
+- **Expiration:** pick a date, e.g. 90 days or a year, and renew it then.
 
 Copy the token. Don't put it in the repository or paste it anywhere public.
 
@@ -43,6 +44,8 @@ services:
       # A fresh container for every job: nothing from one build leaks into the next.
       EPHEMERAL: "true"
       DISABLE_AUTO_UPDATE: "true"
+      # Remove the token from the environment before any job starts.
+      UNSET_CONFIG_VARS: "true"
 ```
 
 Deploy it. After a minute it shows up under the repository's **Settings →
