@@ -6,12 +6,14 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "runner/**"
       - "ios-shortcut/**"
       - "LICENSE"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "runner/**"
       - "ios-shortcut/**"
       - "LICENSE"
 
@@ -21,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 # Linux jobs run on our own server when the repository variable LINUX_RUNNER
-# is set to its runner label (see docs/self-hosted-runner.md), and on GitHub's
+# is set to its runner label (see runner/README.md), and on GitHub's
 # machines otherwise. Pull requests always use GitHub's machines, so code from
 # a stranger's pull request never runs on the server.
 

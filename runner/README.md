@@ -32,7 +32,7 @@ Copy the token. Don't put it in the repository or paste it anywhere public.
 
 - **Repository URL:** `https://github.com/TheAceTwo/WallpaperRotator`
 - **Repository reference:** `refs/heads/main`
-- **Compose path:** `docs/runner-compose.yml`
+- **Compose path:** `runner/docker-compose.yml`
 - **Authentication:** off (the repository is public)
 - **GitOps updates:** off. With it on, anyone who managed to push to `main`
   could change what runs on your server without you seeing it.

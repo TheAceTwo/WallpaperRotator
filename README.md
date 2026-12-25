@@ -162,7 +162,7 @@ check a release before anyone gets it.
 
 CI checks Windows and Linux builds on every push; the Mac app is only built
 (and checked) by Release. CI's Linux jobs can run on your own server: see
-[docs/self-hosted-runner.md](docs/self-hosted-runner.md).
+[runner/README.md](runner/README.md).
 
 macOS builds are ad-hoc signed. To remove the "unverified developer" step,
 join the Apple Developer Program and add the `APPLE_*` secrets listed in

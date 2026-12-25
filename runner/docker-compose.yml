@@ -1,4 +1,4 @@
-# Runs CI's Linux jobs on your own server. Setup: docs/self-hosted-runner.md
+# Runs CI's Linux jobs on your own server. Setup: runner/README.md
 # The token is NOT in this file: add RUNNER_PAT in Portainer.
 services:
   runner:
